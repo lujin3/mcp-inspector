@@ -86,6 +86,45 @@ describe('named connection configs', () => {
     expect(service.disconnect).not.toHaveBeenCalled();
   });
 
+  it('persists custom header names and values and refuses an eleventh profile without dropping order', () => {
+    const storage = memoryStorage();
+    const session = createConnectionSession({ storage, now: () => 10 });
+    const first = session.saveConfig('First', 'https://first.test/mcp', [{ name: 'Authorization', value: 'top-secret' }]);
+    for (let i = 1; i < 10; i++) session.saveConfig(`S${i}`, `https://s${i}.test/mcp`, []);
+    const order = session.connectionConfigs.value.map((item) => item.id);
+    expect(() => session.saveConfig('Overflow', 'https://full.test/mcp', [])).toThrow('配置数量已达上限');
+    expect(session.connectionConfigs.value).toHaveLength(10);
+    expect(session.connectionConfigs.value.map((item) => item.id)).toEqual(order);
+    expect(session.connectionConfigs.value.find((item) => item.id === first.id)?.headerNames).toEqual(['Authorization']);
+    expect(session.connectionConfigs.value.find((item) => item.id === first.id)?.headers).toEqual([{ name: 'Authorization', value: 'top-secret' }]);
+    expect(storage.getItem('mcp-connection-configs')).toContain('top-secret');
+    const restarted = createConnectionSession({ storage });
+    restarted.loadHistory();
+    expect(restarted.connectionConfigs.value.map((item) => item.id)).toEqual(session.connectionConfigs.value.map((item) => item.id));
+    expect(restarted.connectionConfigs.value.find((item) => item.id === first.id)?.headerNames).toEqual(['Authorization']);
+    expect(restarted.connectionConfigs.value.find((item) => item.id === first.id)?.headers).toEqual([{ name: 'Authorization', value: 'top-secret' }]);
+  });
+
+  it('protects the active and connecting profile and deletes by identity after reorder', async () => {
+    let finish!: () => void;
+    const service = api();
+    service.clearAuthorization.mockImplementation(() => new Promise((resolve) => { finish = () => resolve({ config_id: 'x', local_cleared: true, remote_revoked: false, remote_revoke_status: 'unsupported' }); }));
+    const session = createConnectionSession({ api: service, storage: memoryStorage() });
+    const a = session.saveConfig('A', 'https://a.test/mcp', []);
+    const b = session.saveConfig('B', 'https://b.test/mcp', []);
+    const c = session.saveConfig('C', 'https://b.test/mcp', []);
+    await session.connectToServer(a.id);
+    await expect(session.deleteConfig(a.id)).rejects.toThrow('当前服务器');
+    expect(() => session.editConfig(a.id, 'Changed', 'https://evil.test/mcp', [])).toThrow('当前服务器');
+    expect(session.connectionConfigs.value.find((x) => x.id === a.id)?.url).toBe(a.url);
+    await session.disconnect();
+    const deleting = session.deleteConfig(b.id);
+    session.moveConfig(c.id, 0);
+    finish();
+    await deleting;
+    expect(session.connectionConfigs.value.map((x) => x.id)).toEqual([c.id, a.id]);
+  });
+
   it('keeps two configurations independent through edit, delete, and reorder', async () => {
     const storage = memoryStorage();
     const session = createConnectionSession({ api: api(), storage, now: () => 10 });
@@ -109,9 +148,10 @@ describe('named connection configs', () => {
       name: 'Staging',
       url: 'http://stage.example/mcp',
       headerNames: ['X-Key'],
+      headers: [{ name: 'X-Key', value: 'stage-secret' }],
       headerCount: 1,
     });
-    expect(JSON.stringify(session.connectionConfigs.value)).not.toContain('stage-secret');
+    expect(JSON.stringify(session.connectionConfigs.value)).toContain('stage-secret');
     expect(JSON.stringify(session.connectionConfigs.value)).not.toContain('dev-token');
   });
 
@@ -161,7 +201,7 @@ describe('named connection configs', () => {
 
     expect(session.selectedConfigId.value).toBe(config.id);
     expect(session.serverUrl.value).toBe('https://prod.example/mcp');
-    expect(session.headerInputs.value).toEqual([{ name: 'Authorization', value: '' }]);
+    expect(session.headerInputs.value).toEqual([{ name: 'Authorization', value: 'prod-secret' }]);
     expect(apiMock.connect).not.toHaveBeenCalled();
   });
 
@@ -182,8 +222,8 @@ describe('named connection configs', () => {
     expect(restarted.connectionConfigs.value[0].name).toBe('QA');
     expect(restarted.selectedConfigId.value).toBe(config.id);
     expect(restarted.connectionStatus.value).toBe('disconnected');
-    expect(restarted.headerInputs.value).toEqual([{ name: 'X-Token', value: '' }]);
+    expect(restarted.headerInputs.value).toEqual([{ name: 'X-Token', value: 'qa-secret' }]);
     expect(secondRunApi.connect).not.toHaveBeenCalled();
-    expect(storage.getItem('mcp-connection-configs')).not.toContain('qa-secret');
+    expect(storage.getItem('mcp-connection-configs')).toContain('qa-secret');
   });
 });

@@ -68,13 +68,17 @@ describe('createBrowserOAuthFlow', () => {
       cancelBrowserOAuth: vi.fn(),
     } as unknown as Pick<McpApiService, 'beginBrowserOAuth' | 'completeBrowserOAuth' | 'cancelBrowserOAuth'>;
     const navigate = vi.fn();
-    const flow = createBrowserOAuthFlow(api, { navigate, getBinding: () => ({ config_id: options.config_id, resource: options.resource }) });
+    const onAuthorized = vi.fn();
+    const flow = createBrowserOAuthFlow(api, { navigate, getBinding: () => ({ config_id: options.config_id, resource: options.resource }), onAuthorized });
     await flow.start(options);
 
-    await flow.cancel();
+    flow.cancel();
+    await expect(flow.completeCallback('https://inspector.example/oauth/callback?code=late&state=opaque')).rejects.toThrow();
 
-    expect(api.cancelBrowserOAuth).toHaveBeenCalledOnce();
-    expect(flow.state.value).toBe('idle');
+    expect(api.cancelBrowserOAuth).toHaveBeenCalledTimes(2);
+    expect(api.completeBrowserOAuth).not.toHaveBeenCalled();
+    expect(onAuthorized).not.toHaveBeenCalled();
+    expect(flow.state.value).toBe('failed');
   });
 
   it('rejects callback completion after the selected config or resource changes', async () => {

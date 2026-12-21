@@ -101,19 +101,13 @@ fn rejects_discovery_response_with_invalid_capabilities() {
 }
 
 #[test]
-fn advertises_only_form_and_url_elicitation_client_capabilities() {
+fn advertises_no_unused_client_capabilities() {
     let config = inspector_client_config();
 
     assert_eq!(config.client_info.name, "mcp-inspector");
     assert!(!config.protocol_version.has_initialize());
     assert!(config.capabilities.roots.is_none());
     assert!(config.capabilities.sampling.is_none());
-    let elicitation = config
-        .capabilities
-        .elicitation
-        .as_ref()
-        .expect("elicitation capability");
-    assert!(elicitation.form.is_some());
-    assert!(elicitation.url.is_some());
+    assert!(config.capabilities.elicitation.is_none());
     let _ = std::any::TypeId::of::<McpSession>();
 }

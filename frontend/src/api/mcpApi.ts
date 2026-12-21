@@ -46,9 +46,7 @@ interface BrowserResourceSubscription {
 const MCP_LATEST_VERSION = '2026-07-28';
 const MCP_LATEST_INITIALIZE_VERSION = '2025-11-25';
 const CLIENT_INFO = { name: 'mcp-inspector', version: '0.0.9' };
-const CLIENT_CAPABILITIES: Record<string, unknown> = {
-  elicitation: { form: { schemaValidation: true }, url: {} },
-};
+const CLIENT_CAPABILITIES: Record<string, unknown> = {};
 
 export interface TauriInvoker {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -67,6 +65,7 @@ export interface AuthorizationRequiredContext {
 
 export interface McpApiOptions {
   isTauri: () => boolean;
+  tokenStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   invoke?: TauriInvoker['invoke'];
   listen?: typeof listen;
   fetch?: FetchLike;
@@ -93,7 +92,8 @@ function isDesktopAuthorizationSignal(message: string): boolean {
   return message === DESKTOP_AUTHORIZATION_REQUIRED_ERROR
     || message.startsWith(`${DESKTOP_AUTHORIZATION_REQUIRED_ERROR}:`)
     || message === DESKTOP_AUTHORIZATION_CHALLENGE_MISSING_ERROR
-    || message.startsWith(`${DESKTOP_AUTHORIZATION_CHALLENGE_MISSING_ERROR}:`);
+    || message.startsWith(`${DESKTOP_AUTHORIZATION_CHALLENGE_MISSING_ERROR}:`)
+    || message === 'OAuth authorization is required for this configuration';
 }
 
 export interface RemoteConnectOptions {
@@ -173,6 +173,7 @@ export interface BrowserOAuthOptions {
   cimd_metadata_url?: string;
   scopes?: string[];
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  tokenStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   now?: () => number;
 }
 
@@ -214,7 +215,23 @@ interface OAuthAuthorizationServerMetadata {
 }
 
 const BROWSER_OAUTH_TRANSACTION_KEY = 'mcp-browser-oauth-transaction';
+const BROWSER_OAUTH_TOKEN_PREFIX = 'mcp-inspector-browser-oauth:';
 const BROWSER_OAUTH_TRANSACTION_TTL_MS = 5 * 60 * 1000;
+
+interface BrowserOAuthTokenRecord {
+  resource: string;
+  access_token: string;
+  refresh_token?: string;
+  expires_at?: number;
+  token_endpoint?: string;
+  client_id?: string;
+}
+
+function browserOAuthTokenStorage(explicit?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>) {
+  if (explicit) return explicit;
+  if (typeof localStorage === 'undefined') return null;
+  return localStorage;
+}
 
 function browserOAuthStorage(explicit?: BrowserOAuthOptions['storage']) {
   if (explicit) return explicit;
@@ -377,11 +394,13 @@ export class McpApiService {
   private readonly initialServerRequestObserver?: (request: ServerRequestEnvelope) => void;
   private readonly serverRequestCancelledObservers = new Map<string, (request: { sessionId: string; requestId: number | string }) => void>();
   private readonly onSessionExpired?: () => void;
+  private sessionExpiredHandler?: () => void;
   private authorizationRequiredHandler?: (context: AuthorizationRequiredContext) => Promise<void> | void;
   private browserOAuthTransactionId: string | null = null;
   private browserOAuthStorage: BrowserOAuthOptions['storage'] | null = null;
   private browserOAuthGeneration = 0;
-  private readonly browserOAuthTokens = new Map<string, string>();
+  private readonly browserOAuthTokens = new Map<string, BrowserOAuthTokenRecord>();
+  private browserOAuthTokenStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null = null;
   private readonly browserActiveConfigByResource = new Map<string, string | null>();
   private readonly browserSessionBindings = new Map<string, { configId: string | null; resource: string }>();
 
@@ -394,10 +413,15 @@ export class McpApiService {
     this.initialServerRequestObserver = options?.onServerRequest;
     this.onSessionExpired = options?.onSessionExpired;
     this.authorizationRequiredHandler = options?.onAuthorizationRequired;
+    this.browserOAuthTokenStorage = options?.tokenStorage ?? null;
   }
 
   setAuthorizationRequiredHandler(handler?: (context: AuthorizationRequiredContext) => Promise<void> | void): void {
     this.authorizationRequiredHandler = handler;
+  }
+
+  setSessionExpiredHandler(handler?: () => void): void {
+    this.sessionExpiredHandler = handler;
   }
 
   private nextId(): number {
@@ -413,16 +437,130 @@ export class McpApiService {
     return `${configId}\u0000${url}`;
   }
 
+  private browserOAuthTokenStorageKey(configId: string): string {
+    return `${BROWSER_OAUTH_TOKEN_PREFIX}${encodeURIComponent(configId)}`;
+  }
+
+  private readBrowserToken(configId: string, url: string): BrowserOAuthTokenRecord | undefined {
+    const key = this.browserOAuthTokenKey(configId, url);
+    const cached = this.browserOAuthTokens.get(key);
+    if (cached) return cached;
+    const storage = this.browserOAuthTokenStorage ?? browserOAuthTokenStorage();
+    if (!storage) return undefined;
+    try {
+      const raw = storage.getItem(this.browserOAuthTokenStorageKey(configId));
+      if (!raw) return undefined;
+      const parsed = JSON.parse(raw) as Partial<BrowserOAuthTokenRecord>;
+      if (typeof parsed.access_token !== 'string' || !parsed.access_token || parsed.resource !== url) return undefined;
+      const record: BrowserOAuthTokenRecord = {
+        resource: url,
+        access_token: parsed.access_token,
+        ...(typeof parsed.refresh_token === 'string' && parsed.refresh_token ? { refresh_token: parsed.refresh_token } : {}),
+        ...(typeof parsed.expires_at === 'number' ? { expires_at: parsed.expires_at } : {}),
+        ...(typeof parsed.token_endpoint === 'string' ? { token_endpoint: parsed.token_endpoint } : {}),
+        ...(typeof parsed.client_id === 'string' ? { client_id: parsed.client_id } : {}),
+      };
+      this.browserOAuthTokens.set(key, record);
+      return record;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private saveBrowserToken(configId: string, url: string, record: BrowserOAuthTokenRecord): void {
+    const key = this.browserOAuthTokenKey(configId, url);
+    this.browserOAuthTokens.set(key, record);
+    const storage = this.browserOAuthTokenStorage ?? browserOAuthTokenStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(this.browserOAuthTokenStorageKey(configId), JSON.stringify(record));
+    } catch {
+      // Keep the in-memory token when persistent storage is unavailable.
+    }
+  }
+
+  private deleteBrowserToken(configId: string, url?: string): void {
+    if (url) {
+      this.browserOAuthTokens.delete(this.browserOAuthTokenKey(configId, url));
+      const storage = this.browserOAuthTokenStorage ?? browserOAuthTokenStorage();
+      if (storage) {
+        try {
+          const raw = storage.getItem(this.browserOAuthTokenStorageKey(configId));
+          if (raw) {
+            const parsed = JSON.parse(raw) as Partial<BrowserOAuthTokenRecord>;
+            if (parsed.resource === url) storage.removeItem(this.browserOAuthTokenStorageKey(configId));
+          }
+        } catch { /* Storage may be unavailable during teardown. */ }
+      }
+      return;
+    }
+    for (const key of this.browserOAuthTokens.keys()) {
+      if (key.startsWith(`${configId}\u0000`)) this.browserOAuthTokens.delete(key);
+    }
+    const storage = this.browserOAuthTokenStorage ?? browserOAuthTokenStorage();
+    if (storage) {
+      try { storage.removeItem(this.browserOAuthTokenStorageKey(configId)); } catch { /* Storage may be unavailable during teardown. */ }
+    }
+  }
+
+  private async refreshBrowserTokenIfNeeded(url: string, configId?: string): Promise<void> {
+    if (!configId) return;
+    const record = this.readBrowserToken(configId, url);
+    if (!record?.refresh_token || !record.token_endpoint || !record.client_id || !record.expires_at) return;
+    if (Date.now() < record.expires_at - 30_000) return;
+    try {
+      const response = await this.fetchFn(record.token_endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: record.refresh_token,
+          client_id: record.client_id,
+          resource: url,
+        }),
+        redirect: 'error',
+      });
+      if (!response.ok) return;
+      const payload = await response.json() as Record<string, unknown>;
+      if (typeof payload.access_token !== 'string' || !payload.access_token) return;
+      const expiresIn = typeof payload.expires_in === 'number' ? payload.expires_in : undefined;
+      this.saveBrowserToken(configId, url, {
+        ...record,
+        access_token: payload.access_token,
+        refresh_token: typeof payload.refresh_token === 'string' && payload.refresh_token ? payload.refresh_token : record.refresh_token,
+        expires_at: expiresIn !== undefined ? Date.now() + expiresIn * 1000 : undefined,
+      });
+    } catch {
+      // Let the next request surface an authorization challenge.
+    }
+  }
+
+  private storeBrowserTokenFromPayload(transaction: BrowserOAuthTransaction, payload: Record<string, unknown>): void {
+    if (typeof payload.access_token !== 'string' || !payload.access_token) throw new Error('OAuth token response is invalid.');
+    const expiresIn = typeof payload.expires_in === 'number' && Number.isFinite(payload.expires_in) ? payload.expires_in : undefined;
+    const now = transaction.now?.() ?? Date.now();
+    const clientId = transaction.preregistered_client_id ?? transaction.cimd_metadata_url;
+    this.saveBrowserToken(transaction.config_id, transaction.resource, {
+      resource: transaction.resource,
+      access_token: payload.access_token,
+      ...(typeof payload.refresh_token === 'string' && payload.refresh_token ? { refresh_token: payload.refresh_token } : {}),
+      ...(expiresIn !== undefined ? { expires_at: now + expiresIn * 1000 } : {}),
+      token_endpoint: transaction.token_endpoint,
+      ...(clientId ? { client_id: clientId } : {}),
+    });
+  }
+
   private tokenHeaders(url: string, headers: HeaderPair[], configId?: string): HeaderPair[] {
     if (!configId) return headers;
     const activeConfig = this.browserActiveConfigByResource.get(url);
     if (activeConfig !== undefined && activeConfig !== configId) return headers;
-    const token = this.browserOAuthTokens.get(this.browserOAuthTokenKey(configId, url));
+    const token = this.readBrowserToken(configId, url)?.access_token;
     if (!token) return headers;
     return [...headers.filter(({ name }) => name.toLowerCase() !== 'authorization'), { name: 'Authorization', value: `Bearer ${token}` }];
   }
 
   private async sendRpc(url: string, headers: HeaderPair[], payload: RpcRequest, transportSessionId?: string | null, configId?: string, signal?: AbortSignal): Promise<Response> {
+    await this.refreshBrowserTokenIfNeeded(url, configId);
     const headerMap: Record<string, string> = { 'Content-Type': 'application/json' };
     this.tokenHeaders(url, headers, configId).forEach(({ name, value }) => {
       if (name && value) headerMap[name] = value;
@@ -576,6 +714,7 @@ export class McpApiService {
     kind: ServerRequestEnvelope['kind'],
     decision: ServerRequestDecision,
   ): Promise<void> {
+    await this.refreshBrowserTokenIfNeeded(url, session.config_id ?? undefined);
     const headerMap: Record<string, string> = { 'Content-Type': 'application/json', Accept: STREAMABLE_ACCEPT };
     this.tokenHeaders(url, headers, session.config_id ?? undefined).forEach(({ name, value }) => {
       if (name && value) headerMap[name] = value;
@@ -595,6 +734,7 @@ export class McpApiService {
   }
 
   private async sendNotification(url: string, headers: HeaderPair[], method: string, transportSessionId?: string | null, configId?: string | null, params?: Record<string, unknown>): Promise<void> {
+    await this.refreshBrowserTokenIfNeeded(url, configId ?? undefined);
     const headerMap: Record<string, string> = { 'Content-Type': 'application/json' };
     this.tokenHeaders(url, headers, configId ?? undefined).forEach(({ name, value }) => { if (name && value) headerMap[name] = value; });
     headerMap.Accept = STREAMABLE_ACCEPT;
@@ -789,7 +929,7 @@ export class McpApiService {
     this.listeners.set(sessionKey, controller);
     const streamHeaders: Record<string, string> = {};
     headers.forEach(({ name, value }) => { if (name && value) streamHeaders[name] = value; });
-    const oauthToken = configId ? this.browserOAuthTokens.get(this.browserOAuthTokenKey(configId, url)) : undefined;
+    const oauthToken = configId ? this.readBrowserToken(configId, url)?.access_token : undefined;
     if (oauthToken) {
       Object.keys(streamHeaders).forEach((name) => { if (name.toLowerCase() === 'authorization') delete streamHeaders[name]; });
       streamHeaders.Authorization = `Bearer ${oauthToken}`;
@@ -820,6 +960,7 @@ export class McpApiService {
         this.negotiatedSessions.delete(sessionKey);
         this.browserSessionBindings.delete(sessionKey);
         this.listeners.delete(sessionKey);
+        this.sessionExpiredHandler?.();
         this.onSessionExpired?.();
       },
     }).catch(() => { /* Listener failures are reported through the session state, not thrown. */ });
@@ -1221,6 +1362,7 @@ export class McpApiService {
       resource: resourceUrl,
       redirect_uri: redirect.href,
       storage: undefined,
+      tokenStorage: undefined,
       now: undefined,
       transaction_id: transactionId,
       state,
@@ -1237,6 +1379,7 @@ export class McpApiService {
     }
     this.browserOAuthTransactionId = transactionId;
     this.browserOAuthStorage = storage;
+    if (options.tokenStorage) this.browserOAuthTokenStorage = options.tokenStorage;
     this.browserOAuthGeneration++;
     return { transaction_id: transactionId, authorization_url: authorizationUrl.href, redirect_uri: redirect.href, state };
   }
@@ -1313,7 +1456,7 @@ export class McpApiService {
     let payload: unknown;
     try { payload = await response.json(); } catch { throw new Error('OAuth token response is invalid.'); }
     if (!payload || typeof payload !== 'object' || typeof (payload as Record<string, unknown>).access_token !== 'string') throw new Error('OAuth token response is invalid.');
-    this.browserOAuthTokens.set(this.browserOAuthTokenKey(transaction.config_id, transaction.resource), (payload as Record<string, unknown>).access_token as string);
+    this.storeBrowserTokenFromPayload(transaction, payload as Record<string, unknown>);
     this.browserActiveConfigByResource.set(transaction.resource, transaction.config_id);
   }
 
@@ -1361,11 +1504,10 @@ export class McpApiService {
     let tokenPayload: unknown;
     try { tokenPayload = await tokenResponse.json(); } catch { throw new Error('OAuth token response is invalid.'); }
     if (!tokenPayload || typeof tokenPayload !== 'object' || typeof (tokenPayload as Record<string, unknown>).access_token !== 'string') throw new Error('OAuth token response is invalid.');
-    const accessToken = (tokenPayload as Record<string, unknown>).access_token as string;
     if (transactionGeneration !== this.browserOAuthGeneration || this.browserOAuthTransactionId !== null) {
       throw new Error('Browser OAuth transaction was cancelled or replaced.');
     }
-    this.browserOAuthTokens.set(this.browserOAuthTokenKey(transaction.config_id, transaction.resource), accessToken);
+    this.storeBrowserTokenFromPayload(transaction, tokenPayload as Record<string, unknown>);
     this.browserActiveConfigByResource.set(transaction.resource, transaction.config_id);
     const result = await this.connect(transaction.resource, [], { oauth_config_id: transaction.config_id });
     return result;
@@ -1391,12 +1533,10 @@ export class McpApiService {
   clearBrowserOAuth(configId: string, resource?: string): void {
     const removedResources = new Set<string>();
     if (resource) {
-      this.browserOAuthTokens.delete(this.browserOAuthTokenKey(configId, resource));
+      this.deleteBrowserToken(configId, resource);
       removedResources.add(resource);
     } else {
-      for (const key of this.browserOAuthTokens.keys()) {
-        if (key.startsWith(`${configId}\u0000`)) this.browserOAuthTokens.delete(key);
-      }
+      this.deleteBrowserToken(configId);
       for (const [url, activeConfig] of this.browserActiveConfigByResource) {
         if (activeConfig === configId) removedResources.add(url);
       }

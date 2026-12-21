@@ -55,13 +55,7 @@ pub struct NegotiatedSession {
 }
 
 pub fn inspector_client_config() -> ClientConfig {
-    #[allow(deprecated)]
-    let mut capabilities = ClientCapabilities::builder().enable_elicitation().build();
-    capabilities.elicitation = Some(
-        rmcp::model::ElicitationCapability::new()
-            .with_form(rmcp::model::FormElicitationCapability::new().with_schema_validation(true))
-            .with_url(rmcp::model::UrlElicitationCapability::new()),
-    );
+    let capabilities = ClientCapabilities::default();
     ClientConfig::new(
         capabilities,
         Implementation::new("mcp-inspector", env!("CARGO_PKG_VERSION")),

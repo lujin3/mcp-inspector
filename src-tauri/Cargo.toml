@@ -16,7 +16,6 @@ mcp-core = { path = "../crates/mcp-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5"
-keyring = "4.2.0"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

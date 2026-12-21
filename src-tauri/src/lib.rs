@@ -3,14 +3,24 @@
 
 use mcp_core::{
     McpCallError, McpSession, PromptView, ResourceView, ServerRequestResponse, ToolView,
-    oauth::{OAuthConnectionError, OAuthRegistrationInput, OAuthSession, begin_authorization},
+    oauth::{
+        OAuthConnectionError, OAuthCredentialPersistence, OAuthRegistrationInput, OAuthSession,
+        begin_persistent_authorization, restore_authorization,
+    },
     oauth_loopback::{LoopbackCallback, LoopbackError},
     oauth_transaction::OAuthTransactionBinding,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap, fmt, process::Command as ProcessCommand, sync::Arc, time::Duration,
+    collections::HashMap,
+    fmt,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command as ProcessCommand,
+    sync::Arc,
+    time::Duration,
 };
 use tauri::{Emitter, Manager, State, command};
 use tokio::sync::Mutex;
@@ -66,7 +76,7 @@ struct InMemoryCredentialStore {
 }
 
 const CREDENTIAL_SERVICE: &str = "mcp-inspector";
-const CREDENTIAL_SLOTS: &[&str] = &["oauth-client-secret"];
+const CREDENTIAL_SLOTS: &[&str] = &["oauth-client-secret", "oauth-session"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CredentialBackendError {
@@ -80,34 +90,114 @@ trait CredentialBackend: fmt::Debug + Send + Sync {
     fn delete(&self, username: &str) -> Result<(), CredentialBackendError>;
 }
 
-#[derive(Debug, Default)]
-struct SystemCredentialBackend;
+#[derive(Debug, Clone)]
+struct DiskCredentialBackend {
+    root: PathBuf,
+}
 
-impl CredentialBackend for SystemCredentialBackend {
+impl DiskCredentialBackend {
+    fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    fn path(&self, username: &str) -> Result<PathBuf, CredentialBackendError> {
+        let mut parts = username.split('/');
+        let Some(config_id) = parts.next() else {
+            return Err(CredentialBackendError::Rejected);
+        };
+        let Some(slot) = parts.next() else {
+            return Err(CredentialBackendError::Rejected);
+        };
+        if parts.next().is_some()
+            || !is_valid_config_id(config_id)
+            || !CREDENTIAL_SLOTS.contains(&slot)
+        {
+            return Err(CredentialBackendError::Rejected);
+        }
+        Ok(self.root.join(config_id).join(format!("{slot}.json")))
+    }
+
+    fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+
+    fn write_private_file(path: &Path, value: &str) -> std::io::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("credential path has no parent"))?;
+        Self::ensure_private_dir(parent)?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("credential");
+        let temp = parent.join(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        if let Err(error) = file
+            .write_all(value.as_bytes())
+            .and_then(|_| file.sync_all())
+        {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+        }
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl CredentialBackend for DiskCredentialBackend {
     fn set(&self, username: &str, value: &str) -> Result<(), CredentialBackendError> {
-        let entry = keyring::Entry::new(CREDENTIAL_SERVICE, username)
-            .map_err(|error| map_credential_backend_error(&error))?;
-        entry
-            .set_password(value)
-            .map_err(|error| map_credential_backend_error(&error))
+        let path = self.path(username)?;
+        Self::write_private_file(&path, value).map_err(|_| CredentialBackendError::Rejected)
     }
 
     fn get(&self, username: &str) -> Result<Option<String>, CredentialBackendError> {
-        let entry = keyring::Entry::new(CREDENTIAL_SERVICE, username)
-            .map_err(|error| map_credential_backend_error(&error))?;
-        match entry.get_password() {
+        let path = self.path(username)?;
+        match fs::read_to_string(path) {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(map_credential_backend_error(&error)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(CredentialBackendError::Rejected),
         }
     }
 
     fn delete(&self, username: &str) -> Result<(), CredentialBackendError> {
-        let entry = keyring::Entry::new(CREDENTIAL_SERVICE, username)
-            .map_err(|error| map_credential_backend_error(&error))?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(map_credential_backend_error(&error)),
+        let path = self.path(username)?;
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                if let Some(parent) = path.parent() {
+                    let _ = fs::remove_dir(parent);
+                }
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(CredentialBackendError::Rejected),
         }
     }
 }
@@ -117,11 +207,19 @@ struct CredentialStore {
     backend: Box<dyn CredentialBackend>,
 }
 
-impl Default for CredentialStore {
-    fn default() -> Self {
+impl CredentialStore {
+    fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             memory: InMemoryCredentialStore::default(),
-            backend: Box::new(SystemCredentialBackend),
+            backend: Box::new(DiskCredentialBackend::new(root)),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_backend<B: CredentialBackend + 'static>(backend: B) -> Self {
+        Self {
+            memory: InMemoryCredentialStore::default(),
+            backend: Box::new(backend),
         }
     }
 }
@@ -136,7 +234,7 @@ struct CredentialStoreWriteResult {
 impl fmt::Debug for CredentialStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialStore")
-            .field("backend", &"system-keychain-or-memory-fallback")
+            .field("backend", &"disk-or-injected-fallback")
             .field("memory", &self.memory)
             .finish()
     }
@@ -149,19 +247,11 @@ struct CredentialCleanupResult {
 impl CredentialCleanupResult {
     fn diagnostic(&self) -> Option<&'static str> {
         self.keyring_failed
-            .then_some("system credential store cleanup failed")
+            .then_some("credential store cleanup failed")
     }
 }
 
 impl CredentialStore {
-    #[cfg(test)]
-    fn with_backend<B: CredentialBackend + 'static>(backend: B) -> Self {
-        Self {
-            memory: InMemoryCredentialStore::default(),
-            backend: Box::new(backend),
-        }
-    }
-
     fn store(
         &mut self,
         config_id: &str,
@@ -179,7 +269,7 @@ impl CredentialStore {
             Ok(()) => true,
             Err(CredentialBackendError::Unavailable) => false,
             Err(CredentialBackendError::Rejected) => {
-                return Err("System credential store rejected the credential".to_string());
+                return Err("Credential store rejected the credential".to_string());
             }
         };
         if persisted {
@@ -191,7 +281,7 @@ impl CredentialStore {
             reference,
             persisted,
             diagnostic: (!persisted)
-                .then_some("system credential store unavailable; using memory fallback"),
+                .then_some("credential store unavailable; using memory fallback"),
         })
     }
 
@@ -218,6 +308,63 @@ impl CredentialStore {
     #[cfg(test)]
     fn insert_for_test(&mut self, reference: CredentialReference, value: String) {
         self.memory.insert(reference, value);
+    }
+}
+
+/// Persistent OAuth token store backed by a plaintext file under the app data
+/// directory with owner-only permissions. Values are opaque JSON payloads and
+/// are never logged or returned to the frontend.
+#[derive(Debug)]
+struct DesktopOAuthPersistence {
+    backend: Arc<dyn CredentialBackend>,
+}
+
+impl DesktopOAuthPersistence {
+    fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            backend: Arc::new(DiskCredentialBackend::new(root)),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_backend(backend: Arc<dyn CredentialBackend>) -> Self {
+        Self { backend }
+    }
+
+    fn username(config_id: &str) -> String {
+        format!("{config_id}/oauth-session")
+    }
+}
+
+impl OAuthCredentialPersistence for DesktopOAuthPersistence {
+    fn load(&self, config_id: &str) -> Result<Option<String>, String> {
+        if !is_valid_config_id(config_id) {
+            return Err("OAuth credential request is invalid".to_string());
+        }
+        let username = Self::username(config_id);
+        self.backend
+            .get(&username)
+            .map_err(|_| "Credential store is unavailable".to_string())
+    }
+
+    fn save(&self, config_id: &str, value: &str) -> Result<(), String> {
+        if !is_valid_config_id(config_id) || value.is_empty() {
+            return Err("OAuth credential storage request is invalid".to_string());
+        }
+        let username = Self::username(config_id);
+        self.backend
+            .set(&username, value)
+            .map_err(|_| "Credential store rejected the credential".to_string())
+    }
+
+    fn clear(&self, config_id: &str) -> Result<(), String> {
+        if !is_valid_config_id(config_id) {
+            return Err("OAuth credential request is invalid".to_string());
+        }
+        let username = Self::username(config_id);
+        self.backend
+            .delete(&username)
+            .map_err(|_| "Credential store cleanup failed".to_string())
     }
 }
 
@@ -253,6 +400,7 @@ pub struct AppState {
     active_session_id: Mutex<Option<String>>,
     active_session_config_id: Mutex<Option<String>>,
     credentials: Mutex<CredentialStore>,
+    oauth_persistence: Arc<DesktopOAuthPersistence>,
     oauth_transactions: Mutex<HashMap<String, OAuthTransactionState>>,
     authorized_sessions: Arc<Mutex<HashMap<String, AuthorizedOAuthSession>>>,
 }
@@ -271,12 +419,14 @@ struct OAuthTransactionState {
 }
 
 impl AppState {
-    pub fn new() -> Self {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let credential_root = data_dir.join("credentials");
         Self {
             session: Mutex::new(None),
             active_session_id: Mutex::new(None),
             active_session_config_id: Mutex::new(None),
-            credentials: Mutex::new(CredentialStore::default()),
+            credentials: Mutex::new(CredentialStore::new(&credential_root)),
+            oauth_persistence: Arc::new(DesktopOAuthPersistence::new(&credential_root)),
             oauth_transactions: Mutex::new(HashMap::new()),
             authorized_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -387,23 +537,6 @@ fn is_valid_config_id(config_id: &str) -> bool {
         && config_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-fn map_credential_backend_error(error: &keyring::Error) -> CredentialBackendError {
-    match error {
-        keyring::Error::NoStorageAccess(_)
-        | keyring::Error::PlatformFailure(_)
-        | keyring::Error::NoDefaultStore
-        | keyring::Error::NotSupportedByStore(_) => CredentialBackendError::Unavailable,
-        keyring::Error::NoEntry
-        | keyring::Error::BadEncoding(_)
-        | keyring::Error::BadDataFormat(..)
-        | keyring::Error::BadStoreFormat(_)
-        | keyring::Error::TooLong(..)
-        | keyring::Error::Invalid(..)
-        | keyring::Error::Ambiguous(_)
-        | _ => CredentialBackendError::Rejected,
-    }
 }
 
 fn connection_log_summary(_url: &str, headers: &[HeaderPair]) -> String {
@@ -533,7 +666,11 @@ async fn store_credential(
 
 pub fn run() {
     tauri::Builder::default()
-        .manage(AppState::new())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            app.manage(AppState::new(data_dir));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             connect_mcp,
             authorize_mcp,
@@ -631,8 +768,13 @@ async fn authorize_mcp(
         cimd_metadata_url: payload.cimd_metadata_url,
         scopes: payload.scopes.unwrap_or_default(),
     };
-    let auth_session = begin_authorization(&resource, &input)
-        .await
+    let auth_session = begin_persistent_authorization(
+        &resource,
+        &input,
+        &payload.config_id,
+        state.oauth_persistence.clone(),
+    )
+    .await
         .inspect_err(|error| println!("[Tauri] begin_authorization failed: {error}"))
         .map_err(|error| error.to_string())?;
     let auth_url = auth_session.authorization_url().to_string();
@@ -831,6 +973,7 @@ async fn clear_authorization(
     } else {
         mcp_core::oauth::OAuthRevokeStatus::Unsupported
     };
+    let persistence_clear_failed = state.oauth_persistence.clear(&config_id).is_err();
     let cleanup = {
         let mut credentials = state.credentials.lock().await;
         clear_credentials_after_close(&mut credentials, &config_id, close_result)
@@ -847,7 +990,7 @@ async fn clear_authorization(
         local_cleared: true,
         remote_revoked: revoke_status == mcp_core::oauth::OAuthRevokeStatus::Revoked,
         remote_revoke_status: revoke_status.to_string(),
-        credential_store_warning: cleanup.keyring_failed,
+        credential_store_warning: cleanup.keyring_failed || persistence_clear_failed,
         diagnostic: cleanup.diagnostic().map(str::to_string),
     })
 }
@@ -1093,15 +1236,48 @@ async fn connect_mcp(
     println!("{}", connection_log_summary(&url, &headers));
 
     validate_oauth_transport(&headers, payload.oauth_config_id.as_deref())?;
+    let normalized_url = normalize_resource(&url)?;
     let authorized_session = if let Some(config_id) = payload.oauth_config_id.as_deref() {
-        let sessions = state.authorized_sessions.lock().await;
-        let session = sessions
-            .get(config_id)
-            .ok_or_else(|| "OAuth authorization is required for this configuration".to_string())?;
-        if session.resource != normalize_resource(&url)? {
-            return Err("OAuth authorization belongs to a different resource".to_string());
+        let existing = {
+            let sessions = state.authorized_sessions.lock().await;
+            sessions
+                .get(config_id)
+                .map(|entry| (entry.resource.clone(), entry.session.clone()))
+        };
+        match existing {
+            Some((resource, session)) if resource == normalized_url => Some(session),
+            Some(_) => {
+                return Err("OAuth authorization belongs to a different resource".to_string());
+            }
+            None => {
+                let restored = restore_authorization(
+                    &normalized_url,
+                    config_id,
+                    state.oauth_persistence.clone(),
+                )
+                .await
+                .map_err(|_| "OAuth authorization is required for this configuration".to_string())?;
+                match restored {
+                    Some(session) => {
+                        let session = Arc::new(session);
+                        state.authorized_sessions.lock().await.insert(
+                            config_id.to_string(),
+                            AuthorizedOAuthSession {
+                                transaction_id: format!("restored-{config_id}"),
+                                resource: normalized_url.clone(),
+                                session: session.clone(),
+                            },
+                        );
+                        Some(session)
+                    }
+                    None => {
+                        return Err(
+                            "OAuth authorization is required for this configuration".to_string()
+                        );
+                    }
+                }
+            }
         }
-        Some(session.session.clone())
     } else {
         None
     };
@@ -1550,7 +1726,7 @@ async fn call_tool(state: State<'_, AppState>, payload: CallToolPayload) -> Resu
 #[cfg(test)]
 mod tests {
     use crate::connection_error_for_frontend;
-    use std::time::Duration;
+    use std::{collections::HashMap as TestHashMap, sync::Arc};
 
     #[test]
     fn authorization_required_signal_is_passed_through_sanitized() {
@@ -1632,6 +1808,136 @@ mod tests {
         fn delete(&self, _username: &str) -> Result<(), CredentialBackendError> {
             Err(CredentialBackendError::Rejected)
         }
+    }
+
+    #[derive(Debug, Default)]
+    struct MemoryCredentialBackend {
+        values: std::sync::Mutex<TestHashMap<String, String>>,
+    }
+
+    impl CredentialBackend for MemoryCredentialBackend {
+        fn set(&self, username: &str, value: &str) -> Result<(), CredentialBackendError> {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(username.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn get(&self, username: &str) -> Result<Option<String>, CredentialBackendError> {
+            Ok(self.values.lock().unwrap().get(username).cloned())
+        }
+
+        fn delete(&self, username: &str) -> Result<(), CredentialBackendError> {
+            self.values.lock().unwrap().remove(username);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn oauth_persistence_round_trips_and_clears_per_config() {
+        use mcp_core::oauth::OAuthCredentialPersistence;
+
+        let backend = Arc::new(MemoryCredentialBackend::default());
+        let persistence =
+            super::DesktopOAuthPersistence::with_backend(backend.clone());
+        persistence
+            .save("config-a", "opaque-token-payload")
+            .expect("save");
+        assert_eq!(
+            persistence.load("config-a").expect("load").as_deref(),
+            Some("opaque-token-payload")
+        );
+        persistence.save("config-b", "other-payload").expect("save b");
+        persistence.clear("config-a").expect("clear a");
+        assert!(persistence.load("config-a").expect("load").is_none());
+        assert_eq!(
+            persistence.load("config-b").expect("load").as_deref(),
+            Some("other-payload")
+        );
+        assert!(!format!("{:?}", backend.values).contains("not-present"));
+    }
+
+    #[test]
+    fn oauth_persistence_writes_plaintext_file_with_private_permissions() {
+        use mcp_core::oauth::OAuthCredentialPersistence;
+
+        let dir = std::env::temp_dir().join(format!(
+            "mcp-inspector-oauth-disk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let persistence = super::DesktopOAuthPersistence::new(&dir);
+        persistence
+            .save("config-disk", "opaque-token-payload")
+            .expect("save");
+        let path = dir.join("config-disk").join("oauth-session.json");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "opaque-token-payload"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+        drop(persistence);
+
+        let reopened = super::DesktopOAuthPersistence::new(&dir);
+        assert_eq!(
+            reopened.load("config-disk").expect("load").as_deref(),
+            Some("opaque-token-payload")
+        );
+        reopened.clear("config-disk").expect("clear");
+        assert!(!path.exists());
+        assert!(reopened.load("config-disk").expect("load").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_credential_store_round_trips_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "mcp-inspector-credential-disk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let reference = {
+            let mut store = CredentialStore::new(&dir);
+            let result = store
+                .store(
+                    "config-disk",
+                    "oauth-client-secret",
+                    "sentinel-client-secret",
+                )
+                .expect("store");
+            assert!(result.persisted);
+            result.reference
+        };
+        let mut reopened = CredentialStore::new(&dir);
+        assert_eq!(
+            reopened.resolve(&reference).as_deref(),
+            Some("sentinel-client-secret")
+        );
+        reopened.clear_config("config-disk");
+        assert!(reopened.resolve(&reference).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

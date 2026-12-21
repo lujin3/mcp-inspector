@@ -196,5 +196,6 @@ export interface ConnectionConfigSummary {
   url: string;
   headerCount: number;
   headerNames: string[];
+  headers?: HeaderPair[];
   timestamp: number;
 }

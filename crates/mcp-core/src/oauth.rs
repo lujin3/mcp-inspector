@@ -450,27 +450,103 @@ fn revocation_endpoint_from_metadata(metadata: &AuthorizationMetadata) -> Option
     same_origin.then_some(endpoint)
 }
 
+/// Persistent storage boundary for OAuth credentials. Tauri supplies a disk
+/// implementation; tests can provide an in-memory fake. Values contain token
+/// material and must never be logged or returned across IPC.
+pub trait OAuthCredentialPersistence: Send + Sync {
+    fn load(&self, config_id: &str) -> Result<Option<String>, String>;
+    fn save(&self, config_id: &str, value: &str) -> Result<(), String>;
+    fn clear(&self, config_id: &str) -> Result<(), String>;
+}
+
 /// Credentials of one authorization. A refresh token the authorization server
 /// definitively rejects is discarded, so later requests ask for a new login
 /// instead of sending the rejected token again on every call.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct SessionCredentialStore {
     inner: InMemoryCredentialStore,
     refresh_lock: Arc<Mutex<()>>,
+    persistence: Option<Arc<dyn OAuthCredentialPersistence>>,
+    config_id: Option<String>,
+    resource: String,
+}
+
+impl Default for SessionCredentialStore {
+    fn default() -> Self {
+        Self::new(None, None, "")
+    }
+}
+
+impl SessionCredentialStore {
+    fn new(
+        persistence: Option<Arc<dyn OAuthCredentialPersistence>>,
+        config_id: Option<String>,
+        resource: &str,
+    ) -> Self {
+        Self {
+            inner: InMemoryCredentialStore::default(),
+            refresh_lock: Arc::new(Mutex::new(())),
+            persistence,
+            config_id,
+            resource: resource.to_string(),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedOAuthCredentials {
+    resource: String,
+    credentials: StoredCredentials,
 }
 
 #[async_trait]
 impl CredentialStore for SessionCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        self.inner.load().await
+        if let Some(credentials) = self.inner.load().await? {
+            return Ok(Some(credentials));
+        }
+        let (Some(persistence), Some(config_id)) = (&self.persistence, &self.config_id) else {
+            return Ok(None);
+        };
+        let raw = persistence
+            .load(config_id)
+            .map_err(AuthError::CredentialStoreError)?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let persisted: PersistedOAuthCredentials = serde_json::from_str(&raw)
+            .map_err(|error| AuthError::CredentialStoreError(error.to_string()))?;
+        // Never reuse credentials minted for a different resource URL, even
+        // when a configuration was edited while the app was closed.
+        if persisted.resource != self.resource {
+            return Ok(None);
+        }
+        self.inner.save(persisted.credentials.clone()).await?;
+        Ok(Some(persisted.credentials))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
+        if let (Some(persistence), Some(config_id)) = (&self.persistence, &self.config_id) {
+            let payload = serde_json::to_string(&PersistedOAuthCredentials {
+                resource: self.resource.clone(),
+                credentials: credentials.clone(),
+            })
+            .map_err(|error| AuthError::CredentialStoreError(error.to_string()))?;
+            persistence
+                .save(config_id, &payload)
+                .map_err(AuthError::CredentialStoreError)?;
+        }
         self.inner.save(credentials).await
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
-        self.inner.clear().await
+        self.inner.clear().await?;
+        if let (Some(persistence), Some(config_id)) = (&self.persistence, &self.config_id) {
+            persistence
+                .clear(config_id)
+                .map_err(AuthError::CredentialStoreError)?;
+        }
+        Ok(())
     }
 
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
@@ -486,12 +562,11 @@ impl CredentialStore for SessionCredentialStore {
         // Only discard the credentials that were actually rejected; a login
         // completed in the meantime keeps its own tokens.
         let still_current = self
-            .inner
             .load()
             .await?
             .is_some_and(|current| refresh_token_of(&current) == refresh_token_of(rejected));
         if still_current {
-            self.inner.clear().await?;
+            self.clear().await?;
         }
         Ok(())
     }
@@ -597,7 +672,7 @@ pub async fn begin_authorization(
     let mut manager = AuthorizationManager::new_allowing_private_addresses(base_url)
         .await
         .map_err(map_auth_error)?;
-    let credential_store = SessionCredentialStore::default();
+    let credential_store = SessionCredentialStore::new(None, None, base_url);
     manager.set_credential_store(credential_store.clone());
     let mut scope_upgrade_config = ScopeUpgradeConfig::default();
     scope_upgrade_config.max_upgrade_attempts = 1;
@@ -616,7 +691,7 @@ pub async fn begin_authorization_with_metadata_binding(
     let mut manager = AuthorizationManager::new_allowing_private_addresses(base_url)
         .await
         .map_err(map_auth_error)?;
-    let credential_store = SessionCredentialStore::default();
+    let credential_store = SessionCredentialStore::new(None, None, base_url);
     manager.set_credential_store(credential_store.clone());
     let mut scope_upgrade_config = ScopeUpgradeConfig::default();
     scope_upgrade_config.max_upgrade_attempts = 1;
@@ -632,6 +707,77 @@ pub async fn begin_authorization_with_metadata_binding(
     .await
 }
 
+/// Begin an authorization whose completed credentials are persisted for the
+/// configuration and restored after an application restart.
+pub async fn begin_persistent_authorization(
+    base_url: &str,
+    input: &OAuthRegistrationInput,
+    config_id: &str,
+    persistence: Arc<dyn OAuthCredentialPersistence>,
+) -> Result<OAuthSession, OAuthSetupError> {
+    let mut manager = AuthorizationManager::new_allowing_private_addresses(base_url)
+        .await
+        .map_err(map_auth_error)?;
+    let credential_store = SessionCredentialStore::new(
+        Some(persistence),
+        Some(config_id.to_string()),
+        base_url,
+    );
+    manager.set_credential_store(credential_store.clone());
+    let mut scope_upgrade_config = ScopeUpgradeConfig::default();
+    scope_upgrade_config.max_upgrade_attempts = 1;
+    manager.set_scope_upgrade_config(scope_upgrade_config);
+    start_authorization(manager, base_url, input, None, credential_store, None).await
+}
+
+/// Rebuild an authorized session from persisted credentials. Returns `None`
+/// when no usable grant exists for this configuration and resource.
+pub async fn restore_authorization(
+    base_url: &str,
+    config_id: &str,
+    persistence: Arc<dyn OAuthCredentialPersistence>,
+) -> Result<Option<OAuthSession>, OAuthSetupError> {
+    let mut manager = AuthorizationManager::new_allowing_private_addresses(base_url)
+        .await
+        .map_err(map_auth_error)?;
+    let credential_store = SessionCredentialStore::new(
+        Some(persistence),
+        Some(config_id.to_string()),
+        base_url,
+    );
+    manager.set_credential_store(credential_store.clone());
+    let mut scope_upgrade_config = ScopeUpgradeConfig::default();
+    scope_upgrade_config.max_upgrade_attempts = 1;
+    manager.set_scope_upgrade_config(scope_upgrade_config);
+    let resolution = manager.resolve_metadata().await.map_err(map_auth_error)?;
+    let revocation_endpoint = revocation_endpoint_from_metadata(&resolution.metadata);
+    manager.set_metadata(resolution.metadata);
+    if !manager
+        .initialize_from_store()
+        .await
+        .map_err(map_auth_error)?
+    {
+        return Ok(None);
+    }
+    let client_id = manager
+        .get_credentials()
+        .await
+        .ok()
+        .map(|(id, _)| id)
+        .filter(|id| !id.is_empty());
+    let http_client = crate::build_http_client_with_headers(&[])
+        .map_err(|_| OAuthSetupError::Authorization)?;
+    Ok(Some(OAuthSession {
+        auth_url: String::new(),
+        resource: base_url.to_string(),
+        authorization: Mutex::new(Grant::Authorized(AuthClient::new(http_client, manager))),
+        revocation_endpoint: Arc::new(Mutex::new(revocation_endpoint)),
+        credentials: credential_store,
+        client_id: Arc::new(Mutex::new(client_id)),
+        client_secret: None,
+    }))
+}
+
 /// Like [`begin_authorization`], with every OAuth HTTP request routed through
 /// `oauth_http_client` instead of the SDK's default client.
 pub async fn begin_authorization_with_oauth_client(
@@ -643,7 +789,7 @@ pub async fn begin_authorization_with_oauth_client(
         AuthorizationManager::new_with_oauth_http_client(base_url, oauth_http_client.clone())
             .await
             .map_err(map_auth_error)?;
-    let credential_store = SessionCredentialStore::default();
+    let credential_store = SessionCredentialStore::new(None, None, base_url);
     manager.set_credential_store(credential_store.clone());
     let mut scope_upgrade_config = ScopeUpgradeConfig::default();
     scope_upgrade_config.max_upgrade_attempts = 1;
@@ -807,6 +953,7 @@ mod tests {
     #[derive(Default)]
     struct FakeAuthorizationServer {
         token_prefix: String,
+        expires_in: u64,
         grants: AtomicUsize,
         code_exchanges: AtomicUsize,
         refresh_requests: AtomicUsize,
@@ -860,12 +1007,13 @@ mod tests {
                 self.code_exchanges.fetch_add(1, Ordering::SeqCst);
             }
             let grant = self.grants.fetch_add(1, Ordering::SeqCst) + 1;
+            let expires_in = if self.expires_in == 0 { 3600 } else { self.expires_in };
             (
                 200,
                 json!({
                     "access_token": format!("{}access-{grant}", self.token_prefix),
                     "token_type": "Bearer",
-                    "expires_in": 1,
+                    "expires_in": expires_in,
                     "refresh_token": format!("refresh-{grant}"),
                     "scope": "mcp:tools",
                 }),
@@ -1175,6 +1323,63 @@ mod tests {
         session
     }
 
+    #[derive(Default)]
+    struct FakeOAuthPersistence {
+        values: StdMutex<std::collections::HashMap<String, String>>,
+    }
+
+    impl super::OAuthCredentialPersistence for FakeOAuthPersistence {
+        fn load(&self, config_id: &str) -> Result<Option<String>, String> {
+            Ok(self.values.lock().unwrap().get(config_id).cloned())
+        }
+
+        fn save(&self, config_id: &str, value: &str) -> Result<(), String> {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(config_id.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn clear(&self, config_id: &str) -> Result<(), String> {
+            self.values.lock().unwrap().remove(config_id);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn persisted_credentials_survive_store_recreation_and_bind_to_resource() {
+        use rmcp::transport::auth::CredentialStore;
+
+        let persistence = Arc::new(FakeOAuthPersistence::default());
+        let credentials =
+            rmcp::transport::auth::StoredCredentials::new("client".into(), None, vec![], None);
+        let first = super::SessionCredentialStore::new(
+            Some(persistence.clone()),
+            Some("config-1".into()),
+            "https://resource.example/mcp",
+        );
+        first.save(credentials.clone()).await.expect("save");
+
+        let restored = super::SessionCredentialStore::new(
+            Some(persistence.clone()),
+            Some("config-1".into()),
+            "https://resource.example/mcp",
+        );
+        let loaded = restored.load().await.expect("load").expect("stored");
+        assert_eq!(loaded.client_id, "client");
+
+        let other_resource = super::SessionCredentialStore::new(
+            Some(persistence.clone()),
+            Some("config-1".into()),
+            "https://other-resource.example/mcp",
+        );
+        assert!(other_resource.load().await.expect("load").is_none());
+
+        restored.clear().await.expect("clear");
+        assert!(persistence.values.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn oauth_resource_indicator_keeps_the_complete_mcp_url_when_metadata_uses_origin() {
         let oauth = Arc::new(FakeAuthorizationServer::default());
@@ -1275,7 +1480,10 @@ mod tests {
     #[tokio::test]
     async fn expired_tokens_are_refreshed_once_for_concurrent_requests_and_rotated() {
         let server = FakeMcpServer::start().await;
-        let oauth = Arc::new(FakeAuthorizationServer::default());
+        let oauth = Arc::new(FakeAuthorizationServer {
+            expires_in: 1,
+            ..Default::default()
+        });
         let session = authorized_session(oauth.clone(), &server.url).await;
         let mcp = session
             .connect_mcp(server.url.clone())
@@ -1362,7 +1570,10 @@ mod tests {
     #[tokio::test]
     async fn rejected_refresh_token_ends_the_authorization_instead_of_refreshing_again() {
         let server = FakeMcpServer::start().await;
-        let oauth = Arc::new(FakeAuthorizationServer::default());
+        let oauth = Arc::new(FakeAuthorizationServer {
+            expires_in: 1,
+            ..Default::default()
+        });
         let session = authorized_session(oauth.clone(), &server.url).await;
         let mcp = session
             .connect_mcp(server.url.clone())

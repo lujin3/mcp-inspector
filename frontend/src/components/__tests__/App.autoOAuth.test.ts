@@ -114,12 +114,11 @@ describe('automatic OAuth after a 401 connect (desktop wiring)', () => {
 
     await mountApp();
 
-    const connectButton = findButton('连接服务器');
-    connectButton.click();
+    document.querySelector<HTMLButtonElement>('.card-open')!.click();
     await nextTick();
 
     await vi.waitFor(() => {
-      expect(authorizeDesktopMock).toHaveBeenCalled();
+      expect(authorizeDesktopMock).toHaveBeenCalledTimes(1);
       const call = authorizeDesktopMock.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
       expect(call?.resource).toBe('http://127.0.0.1:9/mcp');
       expect(typeof call?.config_id).toBe('string');
@@ -143,19 +142,23 @@ describe('automatic OAuth after a 401 connect (desktop wiring)', () => {
 
     await mountApp();
 
-    const urlInput = document.querySelector<HTMLInputElement>('.url-input-wrapper input');
-    if (urlInput) {
-      urlInput.value = 'http://127.0.0.1:9/mcp';
-      urlInput.dispatchEvent(new Event('input'));
-    }
+    findButton('添加第一台服务器').click();
     await nextTick();
-
-    const connectButton = findButton('连接服务器');
-    connectButton.click();
+    const setInput = async (selector: string, value: string) => {
+      const input = document.querySelector<HTMLInputElement>(selector)!;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+    };
+    await setInput('#form-name', 'Protected');
+    await setInput('#form-url', 'http://127.0.0.1:9/mcp');
+    document.querySelector('form')!.dispatchEvent(new Event('submit'));
+    await nextTick();
+    document.querySelector<HTMLButtonElement>('.card-open')!.click();
     await nextTick();
 
     await vi.waitFor(() => {
-      expect(authorizeDesktopMock).toHaveBeenCalled();
+      expect(authorizeDesktopMock).toHaveBeenCalledTimes(1);
       const call = authorizeDesktopMock.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
       expect(call?.resource).toBe('http://127.0.0.1:9/mcp');
       expect(typeof call?.config_id).toBe('string');
@@ -201,12 +204,11 @@ describe('automatic OAuth after a 401 connect (desktop wiring)', () => {
 
     await mountApp();
 
-    const connectButton = findButton('连接服务器');
-    connectButton.click();
+    document.querySelector<HTMLButtonElement>('.card-open')!.click();
 
     // While the outer connect is still awaiting the handler, the OAuth flow
     // starts and the callback completes.
-    await vi.waitFor(() => expect(authorizeDesktopMock).toHaveBeenCalled());
+    await vi.waitFor(() => expect(authorizeDesktopMock).toHaveBeenCalledTimes(1));
     authorizationCompleted = true;
     authorizeDesktopDeferred.resolve(undefined);
 
@@ -219,5 +221,32 @@ describe('automatic OAuth after a 401 connect (desktop wiring)', () => {
       });
       expect(oauthCall).toBeDefined();
     });
+  });
+
+  it('uses the persisted OAuth binding after restart without starting a new login', async () => {
+    localStorage.setItem('mcp-connection-configs', JSON.stringify([
+      { id: 'cfg-1', name: 'Protected', url: 'http://127.0.0.1:9/mcp', headers: [], timestamp: 1 },
+    ]));
+    localStorage.setItem('mcp-inspector-oauth-binding', JSON.stringify({
+      configId: 'cfg-1', resource: 'http://127.0.0.1:9/mcp',
+    }));
+    connectMock.mockImplementation(async (url: string, headers: unknown[]) => ({
+      connected: true, session_id: 's-restored', url, headers,
+      protocol_version: '2026-07-28', capabilities: { tools: {}, resources: {}, prompts: {} },
+      server_info: { name: 'srv', version: '1' }, client_info: { name: 'c', version: '1' },
+      transport: 'streamable-http',
+    }));
+
+    await mountApp();
+    document.querySelector<HTMLButtonElement>('.card-open')!.click();
+
+    await vi.waitFor(() => {
+      const call = connectMock.mock.calls.find((candidate) => {
+        const options = candidate[2] as { oauth_config_id?: string } | undefined;
+        return options?.oauth_config_id === 'cfg-1';
+      });
+      expect(call).toBeDefined();
+    });
+    expect(authorizeDesktopMock).not.toHaveBeenCalled();
   });
 });

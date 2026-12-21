@@ -13,12 +13,10 @@ import type {
   ToolCallPayload,
   ToolResultEntry,
   ToolRpcError,
-  ServerRequestDecision,
-  ServerRequestEntry,
-  ServerRequestEnvelope,
 } from '@/types';
 
 const HISTORY_KEY = 'mcp-connection-configs';
+const LOGS_KEY = 'mcp-activity-logs';
 const LEGACY_HISTORY_KEY = 'mcp-connection-history';
 const HISTORY_LIMIT = 10;
 const MAX_TOOL_RESULTS = 1;
@@ -33,9 +31,23 @@ interface StorageLike {
   removeItem(key: string): void;
 }
 
+export interface ActiveConnectionBinding {
+  id: string | null;
+  url: string;
+  headers: HeaderPair[];
+  oauthConfigId?: string;
+}
+
+interface EditConfigDraft {
+  id: string;
+  name: string;
+  url: string;
+  headers: HeaderPair[];
+}
+
 interface ConnectionSessionOptions {
   api?: Pick<McpApiService, 'connect' | 'listTools' | 'listResources' | 'listPrompts' | 'callTool' | 'disconnect'>
-    & Partial<Pick<McpApiService, 'clearAuthorization' | 'listPromptsPage' | 'onServerRequest' | 'onServerRequestCancelled' | 'respondServerRequest'> & ResourceApi>;
+    & Partial<Pick<McpApiService, 'clearAuthorization' | 'listPromptsPage'> & ResourceApi>;
   storage?: StorageLike | null;
   now?: () => number;
   runningInTauri?: boolean;
@@ -58,6 +70,20 @@ function normalizeHeaders(headers: HeaderPair[]): HeaderPair[] {
       }
       return header;
     });
+}
+
+function normalizeConfigHeaders(headers: HeaderPair[]): HeaderPair[] {
+  return headers
+    .map((header) => ({ name: header.name.trim(), value: header.value.trim() }))
+    .filter((header) => header.name);
+}
+
+function configHeaders(config: ConnectionConfigSummary): HeaderPair[] {
+  return config.headers?.length
+    ? cloneHeaders(config.headers)
+    : config.headerNames.length > 0
+      ? config.headerNames.map((name) => ({ name, value: '' }))
+      : [];
 }
 
 function sanitizeConnectionUrl(rawUrl: string): string {
@@ -88,27 +114,29 @@ function normalizeHistoryEntries(raw: unknown): ConnectionConfigSummary[] {
     const url = sanitizeConnectionUrl(typeof record.url === 'string' ? record.url : '');
     if (!url) continue;
     const timestamp = typeof record.timestamp === 'number' ? record.timestamp : Date.now();
-    const headerNames = Array.isArray(record.headerNames)
-      ? record.headerNames.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
-      : Array.isArray(record.headers)
-        ? record.headers
-            .filter((header): header is Record<string, unknown> => !!header && typeof header === 'object')
-            .map((header) => header.name)
-            .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
-        : [];
-    const headerCount = typeof record.headerCount === 'number' ? record.headerCount : headerNames.length;
+    const rawHeaders = Array.isArray(record.headers) && record.headers.length > 0 ? record.headers : null;
+    const headers: HeaderPair[] = rawHeaders
+      ? rawHeaders
+          .filter((header): header is Record<string, unknown> => !!header && typeof header === 'object')
+          .map((header) => ({
+            name: typeof header.name === 'string' ? header.name.trim() : '',
+            value: typeof header.value === 'string' ? header.value.trim() : '',
+          }))
+          .filter((header) => header.name)
+      : (Array.isArray(record.headerNames)
+          ? record.headerNames
+              .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+              .map((name) => ({ name: name.trim(), value: '' }))
+          : []);
+    const headerNames = headers.map((header) => header.name);
+    const headerCount = headers.length;
     const id = typeof record.id === 'string' && record.id ? record.id : `legacy-${timestamp}-${entries.length}`;
     const name = typeof record.name === 'string' && record.name.trim() ? record.name.trim() : new URL(url).host || url;
-    entries.push({ id, name, url, headerCount, headerNames, timestamp });
+    entries.push({ id, name, url, headerCount, headerNames, headers, timestamp });
   }
   return entries.slice(0, HISTORY_LIMIT);
 }
 
-function summarizeLog(entry: string): string {
-  const firstLine = entry.split('\n')[0] || entry;
-  if (firstLine.length <= HISTORY_SUMMARY_LENGTH) return firstLine;
-  return `${firstLine.slice(0, HISTORY_SUMMARY_LENGTH)}…`;
-}
 
 /** Sanitized stage/category markers the Tauri and browser API layers emit on
  * purpose. These are safe to show verbatim: they never contain challenge
@@ -264,64 +292,84 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
   const toolResults = ref<ToolResultEntry[]>([]);
   const callingTools = ref(new Set<string>());
   const sessionId = ref<string | null>(null);
-  const pendingServerRequests = ref<ServerRequestEntry[]>([]);
   const activeTab = ref<InspectorTab>('tools');
-  let unregisterServerRequest: (() => void) | undefined;
-  let unregisterServerRequestCancelled: (() => void) | undefined;
   const connectionConfigs = ref<ConnectionConfigSummary[]>([]);
   const connectionHistory = connectionConfigs;
   const selectedConfigId = ref<string | null>(null);
   const configNameInput = ref('');
   const editingConfigId = ref<string | null>(null);
+  const editDraft = ref<EditConfigDraft | null>(null);
+  const activeBinding = ref<ActiveConnectionBinding | null>(null);
   const showHistoryDropdown = ref(false);
   let sessionGeneration = 0;
+  let logsConfigId: string | null = null;
 
   const visibleHistory = computed(() => (historyExpanded.value ? logs.value : logs.value.slice(0, VISIBLE_LOG_LIMIT)));
+
+  function readPersistedLogs(): Record<string, string[]> {
+    if (!storage) return {};
+    try {
+      const raw = storage.getItem(LOGS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const result: Record<string, string[]> = {};
+      for (const [id, entries] of Object.entries(parsed as Record<string, unknown>)) {
+        if (Array.isArray(entries)) result[id] = entries.filter((entry): entry is string => typeof entry === 'string').slice(0, MAX_LOGS);
+      }
+      return result;
+    } catch {
+      return {};
+    }
+  }
+
+  function writePersistedLogs(entries: Record<string, string[]>) {
+    if (!storage) return;
+    try {
+      if (Object.keys(entries).length > 0) storage.setItem(LOGS_KEY, JSON.stringify(entries));
+      else storage.removeItem(LOGS_KEY);
+    } catch {
+      // Storage can be unavailable in private or restricted browser contexts.
+    }
+  }
+
+  function persistCurrentLogs() {
+    if (!logsConfigId) return;
+    const entries = readPersistedLogs();
+    if (logs.value.length > 0) entries[logsConfigId] = logs.value.slice(0, MAX_LOGS);
+    else delete entries[logsConfigId];
+    writePersistedLogs(entries);
+  }
+
+  function loadPersistedLogs(configId: string | null) {
+    logsConfigId = configId;
+    logs.value = [];
+    if (!configId) return;
+    logs.value = readPersistedLogs()[configId] ?? [];
+  }
+
+  function clearPersistedLogs(configId: string | null) {
+    if (!configId) return;
+    const entries = readPersistedLogs();
+    if (!(configId in entries)) return;
+    delete entries[configId];
+    writePersistedLogs(entries);
+  }
 
   function pushLog(message: string) {
     logs.value.unshift(message);
     if (logs.value.length > MAX_LOGS) logs.value.pop();
+    persistCurrentLogs();
   }
 
   function clearLogs() {
     logs.value = [];
+    persistCurrentLogs();
   }
 
-  function clearServerRequestState() {
+  function clearSessionState() {
     sessionId.value = null;
-    pendingServerRequests.value = [];
   }
-
-  function requestKey(request: ServerRequestEnvelope): string {
-    return `${request.sessionId}:${String(request.requestId)}`;
-  }
-
-  function handleServerRequest(request: ServerRequestEnvelope) {
-    if (!sessionId.value || request.sessionId !== sessionId.value) return;
-    const key = requestKey(request);
-    if (pendingServerRequests.value.some((entry) => requestKey(entry) === key)) return;
-    pendingServerRequests.value.push({ ...request, values: {} });
-  }
-
-  function handleServerRequestCancelled(request: { sessionId: string; requestId: number | string }) {
-    if (request.sessionId !== sessionId.value) return;
-    const key = `${request.sessionId}:${String(request.requestId)}`;
-    pendingServerRequests.value = pendingServerRequests.value.filter((entry) => requestKey(entry) !== key);
-  }
-
-  async function respondToServerRequest(entry: ServerRequestEntry, decision: ServerRequestDecision) {
-    if (!api.respondServerRequest || entry.sessionId !== sessionId.value) return;
-    await api.respondServerRequest(entry.sessionId, entry.requestId, decision);
-    pendingServerRequests.value = pendingServerRequests.value.filter((candidate) => requestKey(candidate) !== requestKey(entry));
-  }
-
-  async function cancelServerRequest(requestId: number | string) {
-    const entry = pendingServerRequests.value.find((candidate) => candidate.requestId === requestId);
-    if (entry) await respondToServerRequest(entry, { action: 'cancel' });
-  }
-
-  if (api.onServerRequest) unregisterServerRequest = api.onServerRequest(handleServerRequest);
-  if (api.onServerRequestCancelled) unregisterServerRequestCancelled = api.onServerRequestCancelled(handleServerRequestCancelled);
 
   function pushToolResult(entry: ToolResultEntry) {
     toolResults.value.unshift(entry);
@@ -380,8 +428,9 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       id: entry.id,
       name: entry.name,
       url: entry.url,
-      headerCount: entry.headerCount,
+      headerCount: entry.headerNames.length,
       headerNames: entry.headerNames,
+      headers: entry.headers?.length ? cloneHeaders(entry.headers) : entry.headerNames.map((name) => ({ name, value: '' })),
       timestamp: entry.timestamp,
     }));
     try {
@@ -391,41 +440,49 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     }
   }
 
+  function isSessionTarget(id: string) {
+    return activeBinding.value?.id === id || (isConnecting.value && selectedConfigId.value === id);
+  }
+
   function createConfigId() {
     return `config-${now()}-${Math.random().toString(36).slice(2, 9)}`;
   }
 
   function saveConfig(name: string, url: string, headers: HeaderPair[]) {
-    const normalized = normalizeHeaders(headers);
+    const normalizedHeaders = normalizeConfigHeaders(headers);
+    const headerNames = normalizedHeaders.map((header) => header.name);
     const safeUrl = sanitizeConnectionUrl(url);
     if (!safeUrl) throw new Error('连接 URL 无效');
     const config: ConnectionConfigSummary = {
       id: createConfigId(),
       name: name.trim() || new URL(safeUrl).host || safeUrl,
       url: safeUrl,
-      headerCount: normalized.length,
-      headerNames: normalized.map((header) => header.name),
+      headerCount: normalizedHeaders.length,
+      headerNames,
+      headers: normalizedHeaders,
       timestamp: now(),
     };
+    if (connectionConfigs.value.length >= HISTORY_LIMIT) throw new Error('配置数量已达上限');
     connectionConfigs.value.unshift(config);
-    if (connectionConfigs.value.length > HISTORY_LIMIT) connectionConfigs.value.pop();
-    selectedConfigId.value = config.id;
     persistHistory();
     return config;
   }
 
   function editConfig(id: string, name: string, url: string, headers: HeaderPair[]) {
+    if (isSessionTarget(id)) throw new Error('当前服务器使用中，请先取消连接或断开');
     const index = connectionConfigs.value.findIndex((config) => config.id === id);
     if (index < 0) return;
-    const normalized = normalizeHeaders(headers);
+    const normalizedHeaders = normalizeConfigHeaders(headers);
+    const headerNames = normalizedHeaders.map((header) => header.name);
     const safeUrl = sanitizeConnectionUrl(url);
     if (!safeUrl) throw new Error('连接 URL 无效');
     connectionConfigs.value[index] = {
       ...connectionConfigs.value[index],
       name: name.trim() || new URL(safeUrl).host || safeUrl,
       url: safeUrl,
-      headerCount: normalized.length,
-      headerNames: normalized.map((header) => header.name),
+      headerCount: normalizedHeaders.length,
+      headerNames,
+      headers: normalizedHeaders,
       timestamp: now(),
     };
     persistHistory();
@@ -447,23 +504,30 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     configNameInput.value = config.name;
     editingConfigId.value = null;
     serverUrl.value = config.url;
-    headerInputs.value = config.headerNames.length > 0
-      ? config.headerNames.map((name) => ({ name, value: '' }))
-      : [{ name: 'Authorization', value: '' }];
+    const savedHeaders = configHeaders(config);
+    headerInputs.value = savedHeaders.length > 0 ? savedHeaders : [{ name: 'Authorization', value: '' }];
     showHistoryDropdown.value = false;
   }
 
   function beginEditConfig(id: string) {
     const config = connectionConfigs.value.find((candidate) => candidate.id === id);
     if (!config) return;
-    selectConfig(id);
     editingConfigId.value = id;
+    const savedHeaders = configHeaders(config);
+    editDraft.value = {
+      id: config.id,
+      name: config.name,
+      url: config.url,
+      headers: savedHeaders.length > 0 ? savedHeaders : [{ name: 'Authorization', value: '' }],
+    };
   }
 
   function commitConfigDraft() {
-    if (editingConfigId.value) {
-      editConfig(editingConfigId.value, configNameInput.value, serverUrl.value, headerInputs.value);
+    if (editDraft.value) {
+      const draft = editDraft.value;
+      editConfig(draft.id, draft.name, draft.url, draft.headers);
       editingConfigId.value = null;
+      editDraft.value = null;
     } else {
       saveConfig(configNameInput.value, serverUrl.value, headerInputs.value);
     }
@@ -471,6 +535,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
 
   function cancelConfigEdit() {
     editingConfigId.value = null;
+    editDraft.value = null;
     configNameInput.value = '';
   }
 
@@ -479,17 +544,18 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
   }
 
   async function deleteConfig(id: string) {
-    const index = connectionConfigs.value.findIndex((config) => config.id === id);
-    if (index < 0) return;
+    if (isSessionTarget(id)) throw new Error('当前服务器使用中，请先取消连接或断开');
+    if (!connectionConfigs.value.some((config) => config.id === id)) return;
     if (api.clearAuthorization) {
       try {
         await api.clearAuthorization(id);
       } catch {
         pushLog('授权清理失败，配置已保留；请重试清理后再删除。');
-        return;
+        return false;
       }
     }
-    connectionConfigs.value.splice(index, 1);
+    const currentIndex = connectionConfigs.value.findIndex((config) => config.id === id);
+    if (currentIndex >= 0) connectionConfigs.value.splice(currentIndex, 1);
     if (selectedConfigId.value === id) {
       selectedConfigId.value = connectionConfigs.value[0]?.id ?? null;
       if (selectedConfigId.value) selectConfig(selectedConfigId.value);
@@ -499,6 +565,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       }
     }
     persistHistory();
+    return true;
   }
 
   async function deleteHistoryItem(index: number) {
@@ -566,7 +633,8 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     connectionStatus.value = 'connecting';
     lastConnectionError.value = null;
     resourceInspector.reset();
-    clearServerRequestState();
+    clearSessionState();
+    if (logsConfigId !== selectedConfigId.value) loadPersistedLogs(selectedConfigId.value);
 
     const preparedHeaders = normalizeHeaders(headerInputs.value);
     const targetUrl = serverUrl.value.trim() || DEFAULT_URL;
@@ -590,6 +658,8 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       if (!result.connected || !result.protocol_version || !result.capabilities || !result.client_info) {
         throw new Error('MCP protocol handshake did not complete.');
       }
+      const boundId = oauthConfigId ?? (selectedConfigId.value && connectionConfigs.value.find((item) => item.id === selectedConfigId.value)?.url === targetUrl ? selectedConfigId.value : null);
+      activeBinding.value = { id: boundId, url: targetUrl, headers: cloneHeaders(preparedHeaders), ...(oauthConfigId ? { oauthConfigId } : {}) };
       connectionStatus.value = 'connected';
       sessionId.value = result.session_id ?? null;
       negotiatedProtocolVersion.value = result.protocol_version;
@@ -616,8 +686,9 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     } catch (err) {
       if (generation !== sessionGeneration) return;
       connectionStatus.value = 'error';
+      activeBinding.value = null;
       lastConnectionError.value = formatError(err, runningInTauri);
-      clearServerRequestState();
+      clearSessionState();
       resourceInspector.reset();
       negotiatedProtocolVersion.value = null;
       serverCapabilities.value = null;
@@ -633,7 +704,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     }
   }
 
-  async function switchConfig(id: string, oauthConfigId?: string) {
+  async function switchConfig(id: string, oauthConfigId?: string, suppliedHeaders?: HeaderPair[]) {
     const config = connectionConfigs.value.find((candidate) => candidate.id === id);
     if (!config) return;
     await disconnect();
@@ -645,25 +716,30 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     prompts.value = [];
     promptsNextCursor.value = null;
     toolResults.value = [];
+    logsConfigId = null;
     logs.value = [];
     callingTools.value.clear();
     lastConnectSummary.value = '';
     selectedConfigId.value = config.id;
     configNameInput.value = config.name;
     serverUrl.value = config.url;
-    headerInputs.value = config.headerNames.length > 0
-      ? config.headerNames.map((name) => ({ name, value: '' }))
-      : [{ name: 'Authorization', value: '' }];
+    const savedHeaders = configHeaders(config);
+    headerInputs.value = suppliedHeaders?.length
+      ? cloneHeaders(suppliedHeaders)
+      : savedHeaders.length > 0
+        ? savedHeaders
+        : [{ name: 'Authorization', value: '' }];
     showHistoryDropdown.value = false;
     await connectToServer(oauthConfigId === config.id ? config.id : undefined);
   }
 
   async function disconnect() {
     sessionGeneration++;
-    clearServerRequestState();
+    clearSessionState();
     resourceInspector.reset();
     await api.disconnect();
     connectionStatus.value = 'disconnected';
+    activeBinding.value = null;
     isConnecting.value = false;
     negotiatedProtocolVersion.value = null;
     serverCapabilities.value = null;
@@ -674,6 +750,8 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     prompts.value = [];
     promptsNextCursor.value = null;
     toolResults.value = [];
+    clearPersistedLogs(logsConfigId);
+    logsConfigId = null;
     logs.value = [];
     lastConnectSummary.value = '';
     negotiatedProtocolVersion.value = null;
@@ -692,7 +770,8 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     if (!api.listPromptsPage || !promptsNextCursor.value || isConnecting.value) return;
     const generation = sessionGeneration;
     try {
-      const page = await api.listPromptsPage(serverUrl.value, cloneHeaders(normalizeHeaders(headerInputs.value)), promptsNextCursor.value);
+      const binding = activeBinding.value;
+      const page = await api.listPromptsPage(binding?.url ?? serverUrl.value, cloneHeaders(binding?.headers ?? normalizeHeaders(headerInputs.value)), promptsNextCursor.value);
       if (generation !== sessionGeneration) return;
       const known = new Set(prompts.value.map((prompt) => prompt.name));
       prompts.value = [...prompts.value, ...page.prompts.filter((prompt) => !known.has(prompt.name))];
@@ -704,8 +783,9 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
 
   async function handleCallTool(payload: ToolCallPayload) {
     const generation = sessionGeneration;
-    const targetUrl = serverUrl.value;
-    const targetHeaders = cloneHeaders(normalizeHeaders(headerInputs.value));
+    const binding = activeBinding.value;
+    const targetUrl = binding?.url ?? serverUrl.value;
+    const targetHeaders = cloneHeaders(binding?.headers ?? normalizeHeaders(headerInputs.value));
     const timestamp = new Date().toLocaleTimeString();
     toolResults.value = toolResults.value.filter((r) => r.toolName !== payload.name);
     callingTools.value.add(payload.name);
@@ -749,6 +829,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     serverUrl,
     headerInputs,
     connectionStatus,
+    activeBinding,
     isConnecting,
     lastConnectionError,
     lastConnectSummary,
@@ -757,13 +838,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     serverInfo,
     clientInfo,
     sessionId,
-    pendingServerRequests,
-    respondToServerRequest,
-    cancelServerRequest,
-    dispose: () => {
-      unregisterServerRequest?.();
-      unregisterServerRequestCancelled?.();
-    },
+    dispose: () => {},
     tools,
     resources,
     resourceInspector,
@@ -781,8 +856,8 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     selectedConfigId,
     configNameInput,
     editingConfigId,
+    editDraft,
     showHistoryDropdown,
-    summarizeLog,
     addHeaderRow,
     removeHeaderRow,
     clearLogs,

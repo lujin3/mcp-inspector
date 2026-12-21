@@ -20,7 +20,7 @@ describe('createConnectionSession', () => {
     vi.useRealTimers();
   });
 
-  it('saves sensitive header values only in memory, never in persistent config', () => {
+  it('persists configured custom header names and values with the profile', () => {
     const storage = createMemoryStorage();
     const session = createConnectionSession({
       api: { connect: vi.fn(), listTools: vi.fn(), listResources: vi.fn(), listPrompts: vi.fn(), callTool: vi.fn(), disconnect: vi.fn(async () => {}) },
@@ -35,8 +35,12 @@ describe('createConnectionSession', () => {
     const saved = storage.dump()['mcp-connection-configs'];
     expect(saved).toContain('http://localhost:9000/mcp');
     expect(saved).toContain('Authorization');
-    expect(saved).not.toContain('secret-token');
-    expect(saved).not.toContain('trace-secret');
+    expect(saved).toContain('secret-token');
+    expect(saved).toContain('trace-secret');
+    expect(session.connectionConfigs.value[0]?.headers).toEqual([
+      { name: 'Authorization', value: 'Bearer secret-token' },
+      { name: 'X-Trace', value: 'trace-secret' },
+    ]);
   });
 
   it('reconnects with manually entered headers without persisting their values', async () => {
@@ -254,11 +258,11 @@ describe('createConnectionSession', () => {
     expect(saved).not.toContain('user');
     expect(saved).not.toContain('pass');
     expect(saved).not.toContain('url-secret');
-    expect(saved).not.toContain('legacy-secret');
-    expect(session.headerInputs.value).toEqual([{ name: 'Authorization', value: '' }]);
+    expect(saved).toContain('legacy-secret');
+    expect(session.headerInputs.value).toEqual([{ name: 'Authorization', value: 'legacy-secret' }]);
   });
 
-  it('migrates legacy history by dropping saved header values', () => {
+  it('migrates legacy history while preserving configured header values', () => {
     const storage = createMemoryStorage();
     storage.setItem(
       'mcp-connection-history',
@@ -274,8 +278,8 @@ describe('createConnectionSession', () => {
     });
     session.loadHistory();
 
-    expect(session.headerInputs.value).toEqual([{ name: 'Authorization', value: '' }]);
-    expect(storage.dump()['mcp-connection-configs']).not.toContain('legacy-secret');
+    expect(session.headerInputs.value).toEqual([{ name: 'Authorization', value: 'legacy-secret' }]);
+    expect(storage.dump()['mcp-connection-configs']).toContain('legacy-secret');
     expect(storage.getItem('mcp-connection-history')).toBeNull();
   });
 
@@ -345,74 +349,6 @@ describe('createConnectionSession', () => {
 
     expect(session.toolResults.value[0]).toMatchObject({ schemaValid: false });
     expect(session.toolResults.value[0].schemaError).toContain('$.ok');
-  });
-
-  it('queues current-session server requests and sends explicit decisions', async () => {
-    let observe!: (request: import('@/types').ServerRequestEnvelope) => void;
-    const api = {
-      connect: vi.fn(async (url: string, headers: { name: string; value: string }[]) => ({
-        connected: true, url, headers, protocol_version: '2026-07-28', capabilities: {}, server_info: null,
-        client_info: { name: 'mcp-inspector', version: '0.0.9' }, session_id: 'session-current',
-      })),
-      listTools: vi.fn(async () => []), listResources: vi.fn(async () => []), listPrompts: vi.fn(async () => []),
-      callTool: vi.fn(async () => ({})), disconnect: vi.fn(async () => {}),
-      onServerRequest: vi.fn((observer: typeof observe) => { observe = observer; return () => {}; }),
-      respondServerRequest: vi.fn(async () => {}),
-    };
-    const session = createConnectionSession({ api, storage: createMemoryStorage() });
-    await session.connectToServer();
-    observe({ sessionId: 'session-current', requestId: 7, kind: 'formElicitation', payload: { message: 'Name' } });
-    observe({ sessionId: 'stale-session', requestId: 8, kind: 'urlElicitation', payload: { message: 'Ignore' } });
-
-    expect(session.pendingServerRequests.value).toHaveLength(1);
-    expect(session.pendingServerRequests.value[0].requestId).toBe(7);
-    await session.cancelServerRequest(7);
-    expect(api.respondServerRequest).toHaveBeenCalledWith('session-current', 7, { action: 'cancel' });
-    expect(session.pendingServerRequests.value).toEqual([]);
-  });
-
-  it('removes the matching pending request when the server cancels it', async () => {
-    let observe!: (request: import('@/types').ServerRequestEnvelope) => void;
-    let observeCancelled!: (request: { sessionId: string; requestId: number | string }) => void;
-    const api = {
-      connect: vi.fn(async (url: string, headers: { name: string; value: string }[]) => ({
-        connected: true, url, headers, protocol_version: '2026-07-28', capabilities: {}, server_info: null,
-        client_info: { name: 'mcp-inspector', version: '0.0.9' }, session_id: 'session-current',
-      })),
-      listTools: vi.fn(async () => []), listResources: vi.fn(async () => []), listPrompts: vi.fn(async () => []),
-      callTool: vi.fn(async () => ({})), disconnect: vi.fn(async () => {}),
-      onServerRequest: vi.fn((callback: typeof observe) => { observe = callback; return () => {}; }),
-      onServerRequestCancelled: vi.fn((callback: typeof observeCancelled) => { observeCancelled = callback; return () => {}; }),
-      respondServerRequest: vi.fn(async () => {}),
-    };
-    const session = createConnectionSession({ api, storage: createMemoryStorage() });
-    await session.connectToServer();
-    observe({ sessionId: 'session-current', requestId: 10, kind: 'formElicitation', payload: { message: 'Cancel' } });
-    expect(session.pendingServerRequests.value).toHaveLength(1);
-
-    observeCancelled({ sessionId: 'session-current', requestId: 10 });
-
-    expect(session.pendingServerRequests.value).toEqual([]);
-    expect(api.respondServerRequest).not.toHaveBeenCalled();
-  });
-
-  it('clears pending elicitation requests on disconnect', async () => {
-    let observe!: (request: import('@/types').ServerRequestEnvelope) => void;
-    const api = {
-      connect: vi.fn(async (url: string, headers: { name: string; value: string }[]) => ({
-        connected: true, url, headers, protocol_version: '2026-07-28', capabilities: {}, server_info: null,
-        client_info: { name: 'mcp-inspector', version: '0.0.9' }, session_id: 'session-current',
-      })),
-      listTools: vi.fn(async () => []), listResources: vi.fn(async () => []), listPrompts: vi.fn(async () => []),
-      callTool: vi.fn(async () => ({})), disconnect: vi.fn(async () => {}),
-      onServerRequest: vi.fn((callback: typeof observe) => { observe = callback; return () => {}; }),
-      setRoots: vi.fn(async () => {}), respondServerRequest: vi.fn(async () => {}),
-    };
-    const session = createConnectionSession({ api, storage: createMemoryStorage() });
-    await session.connectToServer();
-    observe({ sessionId: 'session-current', requestId: 9, kind: 'formElicitation', payload: {} });
-    await session.disconnect();
-    expect(session.pendingServerRequests.value).toEqual([]);
   });
 
   it('clears active session data on disconnect without mutating API global state', async () => {
@@ -521,4 +457,60 @@ describe('default Authorization header row and Bearer normalization', () => {
       ],
     );
   });
+
+describe('persisted activity logs', () => {
+  function makeApi() {
+    return {
+      connect: vi.fn(async (url: string, headers: { name: string; value: string }[]) => ({
+        connected: true, url, headers, protocol_version: '2026-07-28', capabilities: { tools: {} },
+        server_info: null, client_info: { name: 'mcp-inspector', version: '0.0.9' },
+      })),
+      listTools: vi.fn(async () => []),
+      listResources: vi.fn(async () => []),
+      listPrompts: vi.fn(async () => []),
+      callTool: vi.fn(async () => ({})),
+      disconnect: vi.fn(async () => {}),
+    };
+  }
+
+  it('restores activity logs for the same configuration after a restart and clears them on disconnect', async () => {
+    const storage = createMemoryStorage();
+    const api = makeApi();
+    const first = createConnectionSession({ api, storage, now: () => 10 });
+    const config = first.saveConfig('Persisted Logs', 'https://logs.example/mcp', []);
+    first.selectConfig(config.id);
+    await first.connectToServer();
+    const savedCount = first.logs.value.length;
+    expect(savedCount).toBeGreaterThan(0);
+    expect(JSON.parse(storage.dump()['mcp-activity-logs'] ?? '{}')[config.id]).toHaveLength(savedCount);
+
+    const restarted = createConnectionSession({ api, storage, now: () => 20 });
+    restarted.loadHistory();
+    restarted.selectConfig(config.id);
+    expect(restarted.logs.value).toEqual([]);
+    await restarted.connectToServer();
+    expect(restarted.logs.value.length).toBe(savedCount + 2);
+    expect(restarted.logs.value.join(' ')).toContain('连接成功');
+
+    await restarted.disconnect();
+    expect(restarted.logs.value).toEqual([]);
+    expect(storage.dump()['mcp-activity-logs']).toBeUndefined();
+  });
+
+  it('clearing activity logs removes only the current configuration entry', () => {
+    const storage = createMemoryStorage();
+    storage.setItem('mcp-activity-logs', JSON.stringify({ 'cfg-a': ['[10:00] A'], 'cfg-b': ['[10:01] B'] }));
+    const session = createConnectionSession({ api: makeApi(), storage, now: () => 1 });
+    session.saveConfig('A', 'https://a.example/mcp', []);
+    const configId = session.connectionConfigs.value[0]!.id;
+    storage.setItem('mcp-activity-logs', JSON.stringify({ [configId]: ['[10:00] A'], 'cfg-b': ['[10:01] B'] }));
+    session.selectConfig(configId);
+    return session.connectToServer().then(() => {
+      session.clearLogs();
+      const persisted = JSON.parse(storage.dump()['mcp-activity-logs'] ?? '{}');
+      expect(persisted[configId]).toBeUndefined();
+      expect(persisted['cfg-b']).toEqual(['[10:01] B']);
+    });
+  });
+});
 });

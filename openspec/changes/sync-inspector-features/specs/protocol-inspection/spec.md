@@ -11,7 +11,7 @@
 
 #### Scenario: 切换后刷新
 - **WHEN** 用户从服务器 A 切换到服务器 B 并完成握手
-- **THEN** 面板只加载 B 的能力和对象，A 的列表、结果、事件和待处理请求不再显示
+- **THEN** 面板只加载 B 的能力和对象，A 的列表、结果和事件不再显示
 
 #### Scenario: 迟到事件
 - **WHEN** 服务器 A 在切换到 B 后发送迟到通知或响应
@@ -69,16 +69,16 @@
 - **WHEN** 服务器在已知对象中返回未知字段
 - **THEN** 保留字段名和值的脱敏诊断信息，并继续显示已知字段
 
-### Requirement: Elicitation 客户端交互
-系统 SHALL 仅对表单和 URL elicitation 显示来源与内容，并由用户显式响应；本轮不接入 roots 或 sampling。
+### Requirement: 不声明未使用的客户端能力
+系统 SHALL 仅在握手与发现请求中声明已实现并接入的客户端能力，不声明 elicitation、roots 或 sampling。
 
-#### Scenario: 服务器请求输入
-- **WHEN** 收到表单或 URL elicitation 请求
-- **THEN** 用户可接受、拒绝或取消；不自动打开 URL 或提交回答
+#### Scenario: 客户端握手能力
+- **WHEN** 客户端发起 MCP 握手或发现请求
+- **THEN** 能力对象不包含 elicitation、roots 或 sampling
 
-#### Scenario: 未接入的客户端能力
-- **WHEN** 服务器请求 roots 或 sampling
-- **THEN** 客户端不声明对应能力，不发送响应，并以不支持的只读状态记录该请求
+#### Scenario: 服务器请求未声明能力
+- **WHEN** 服务器仍请求 elicitation、roots 或 sampling
+- **THEN** 工作台不显示服务器交互面板，客户端不发送对应响应
 
 ### Requirement: 异步观察
 系统 SHALL 按已协商能力提供任务状态、结果与取消操作；按连接记录通知及请求关联信息。

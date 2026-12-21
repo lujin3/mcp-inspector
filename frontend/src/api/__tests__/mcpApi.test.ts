@@ -680,7 +680,7 @@ describe('McpApiService', () => {
         return Response.json({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } });
       }
       if (request.method === 'initialize') {
-        expect(request.params?.capabilities).toEqual({ elicitation: { form: { schemaValidation: true }, url: {} } });
+        expect(request.params?.capabilities).toEqual({});
         expect(request.params?.capabilities).not.toHaveProperty('roots');
         expect(request.params?.capabilities).not.toHaveProperty('sampling');
         return Response.json({ jsonrpc: '2.0', id: request.id, result: {
@@ -1785,5 +1785,80 @@ describe('McpApiService', () => {
     await vi.waitFor(() => expect(expired).toHaveBeenCalledTimes(1));
 
     await expect(api.listTools('https://expired.example/mcp', [])).rejects.toThrow(/not connected/);
+  });
+
+  it('restores a persisted browser OAuth token after service recreation without reauthorization', async () => {
+    const tokenStorageMap = new Map<string, string>();
+    const tokenStorage = {
+      getItem: (key: string) => tokenStorageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => { tokenStorageMap.set(key, value); },
+      removeItem: (key: string) => { tokenStorageMap.delete(key); },
+    };
+    const transactionMap = new Map<string, string>();
+    const transactionStorage = {
+      getItem: (key: string) => transactionMap.get(key) ?? null,
+      setItem: (key: string, value: string) => { transactionMap.set(key, value); },
+      removeItem: (key: string) => { transactionMap.delete(key); },
+    };
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push([url, init]);
+      if (init?.method === 'GET') return new Response('', { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      if (url.includes('oauth-protected-resource')) return Response.json({ resource: 'https://resource.example/mcp', authorization_servers: ['https://as.example'], scopes_supported: [] });
+      if (url.includes('oauth-authorization-server')) return Response.json({ issuer: 'https://as.example', authorization_endpoint: 'https://as.example/authorize', token_endpoint: 'https://as.example/token', response_types_supported: ['code'], code_challenge_methods_supported: ['S256'], client_id_metadata_document_supported: false });
+      if (url === 'https://as.example/token') return Response.json({ access_token: 'persisted-access', refresh_token: 'persisted-refresh', token_type: 'Bearer', expires_in: 3600 });
+      const body = JSON.parse(String(init?.body ?? '{}')) as { id: number; method?: string };
+      return Response.json({ jsonrpc: '2.0', id: body.id, result: body.method === 'server/discover' ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } } : { tools: [] } }, { headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('crypto', { getRandomValues: (value: Uint8Array) => { value.fill(9); return value; }, subtle: { digest: async () => new Uint8Array(32).fill(9).buffer } });
+    vi.stubGlobal('location', { origin: 'https://inspector.example', protocol: 'https:' });
+    const api = new McpApiService({ isTauri: () => false, fetch: fetchMock, tokenStorage });
+    const started = await api.beginBrowserOAuth({ config_id: 'persisted-config', resource: 'https://resource.example/mcp', redirect_uri: 'https://inspector.example/oauth/callback', preregistered_client_id: 'client', storage: transactionStorage, now: () => Date.now() });
+    await api.completeBrowserOAuth(`https://inspector.example/oauth/callback?code=code-1&state=${started.state}`, 'persisted-config');
+    expect([...tokenStorageMap.values()].join(' ')).toContain('persisted-access');
+
+    calls.length = 0;
+    const restarted = new McpApiService({ isTauri: () => false, fetch: fetchMock, tokenStorage });
+    const connected = await restarted.connect('https://resource.example/mcp', [], { oauth_config_id: 'persisted-config' });
+    expect(connected.connected).toBe(true);
+    const discoverCall = calls.find(([url, init]) => url === 'https://resource.example/mcp' && init?.method !== 'GET');
+    expect((discoverCall?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer persisted-access');
+    expect(calls.some(([url]) => url.includes('/authorize'))).toBe(false);
+    await restarted.disconnect();
+    vi.unstubAllGlobals();
+  });
+
+  it('refreshes an expired persisted browser token before connecting', async () => {
+    const tokenStorageMap = new Map<string, string>();
+    tokenStorageMap.set('mcp-inspector-browser-oauth:refresh-config', JSON.stringify({
+      resource: 'https://resource.example/mcp', access_token: 'expired-access', refresh_token: 'refresh-1',
+      expires_at: 1, token_endpoint: 'https://as.example/token', client_id: 'client',
+    }));
+    const tokenStorage = {
+      getItem: (key: string) => tokenStorageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => { tokenStorageMap.set(key, value); },
+      removeItem: (key: string) => { tokenStorageMap.delete(key); },
+    };
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push([url, init]);
+      if (init?.method === 'GET') return new Response('', { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      if (url === 'https://as.example/token') {
+        const form = new URLSearchParams(String(init?.body));
+        expect(form.get('grant_type')).toBe('refresh_token');
+        expect(form.get('refresh_token')).toBe('refresh-1');
+        return Response.json({ access_token: 'fresh-access', refresh_token: 'refresh-2', token_type: 'Bearer', expires_in: 3600 });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { id: number; method?: string };
+      return Response.json({ jsonrpc: '2.0', id: body.id, result: body.method === 'server/discover' ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } } : { tools: [] } }, { headers: { 'Content-Type': 'application/json' } });
+    });
+    const api = new McpApiService({ isTauri: () => false, fetch: fetchMock, tokenStorage });
+    await api.connect('https://resource.example/mcp', [], { oauth_config_id: 'refresh-config' });
+    const resourceCall = calls.find(([url, init]) => url === 'https://resource.example/mcp' && init?.method !== 'GET');
+    expect((resourceCall?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer fresh-access');
+    expect(tokenStorageMap.get('mcp-inspector-browser-oauth:refresh-config')).toContain('refresh-2');
+    await api.disconnect();
   });
 });
