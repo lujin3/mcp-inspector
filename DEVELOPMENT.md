@@ -66,9 +66,9 @@ rust-gdb ./target/debug/mcp-inspector
 
 ## 常见问题
 
-### Q: 如何支持新的传输协议?
+### Q: 在哪里调试连接？
 
-A: 在 `src/mcp/client.rs` 中的 `McpClient::new_from_command` 方法中添加新的传输类型支持。
+桌面和浏览器只支持 Streamable HTTP。桌面连接由 `src-tauri/src/lib.rs` 转交 `crates/mcp-core`，浏览器直连见 `frontend/src/api/mcpApi.ts`。JSON 响应和 `text/event-stream` 都使用同一个 MCP 地址，无需选择传输类型。
 
 ### Q: 如何添加新的标签页?
 

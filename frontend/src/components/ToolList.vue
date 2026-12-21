@@ -22,7 +22,14 @@
       <div class="tool-header" @click="toggleTool(tool.name)">
         <div class="tool-info">
           <div class="tool-icon">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <img
+              v-if="toolIcon(tool)"
+              class="tool-icon-image"
+              :src="toolIcon(tool)"
+              :alt="`${tool.title || tool.name} 图标`"
+              referrerpolicy="no-referrer"
+            />
+            <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
             </svg>
           </div>
@@ -197,8 +204,23 @@
             </div>
             <time class="result-time">{{ result.timestamp }}</time>
           </div>
-          <p class="result-msg" v-if="result.message">{{ result.message }}</p>
+          <p v-if="result.isError" class="result-msg result-error-state">工具错误：{{ result.message }}</p>
+          <p v-else-if="result.message" class="result-msg">{{ result.message }}</p>
+          <pre v-if="result.rpcError" class="result-rpc-error">JSON-RPC 错误\n{{ formatValue(result.rpcError) }}</pre>
+          <div v-if="result.content?.length" class="result-content">
+            <h4>原始内容</h4>
+            <div v-for="(block, index) in result.content" :key="`${result.id}-content-${index}`" class="result-content-block">
+              <div v-if="block.type === 'text' && typeof block.text === 'string'" class="result-content-text" v-html="renderMarkdown(block.text)"></div>
+              <pre v-else-if="block.type === 'image' || block.type === 'audio'" class="result-content-image">{{ block.mimeType || block.type }} · {{ block.data ? '数据已保留（base64）' : '无内嵌数据' }}</pre>
+              <pre v-else class="result-content-unknown">未知内容块（只读诊断）\n{{ formatValue(block) }}</pre>
+              <pre v-if="block.annotations" class="result-content-annotations">注释\n{{ formatValue(block.annotations) }}</pre>
+            </div>
+          </div>
+          <pre v-if="result.structuredContent !== undefined" class="result-structured">结构化输出{{ result.schemaValid === undefined ? '' : result.schemaValid ? ' · schema 通过' : ' · schema 不匹配' }}\n{{ formatValue(result.structuredContent) }}</pre>
+          <p v-if="result.schemaError" class="result-msg result-schema-error">{{ result.schemaError }}</p>
+          <pre v-if="result.outputSchema" class="result-output-schema">输出 schema\n{{ formatValue(result.outputSchema) }}</pre>
           <pre v-if="result.payload" class="result-payload-box">{{ result.payload }}</pre>
+          <pre v-if="toolForResult(result)?.annotations" class="result-annotations">注释\n{{ formatValue(toolForResult(result)?.annotations) }}</pre>
         </div>
       </div>
     </article>
@@ -207,8 +229,8 @@
 
 <script setup lang="ts">
 import { reactive, ref } from 'vue';
-import { marked } from 'marked';
 import type { Tool, ToolCallPayload, ToolResultEntry } from '@/types';
+import { renderSafeMarkdown } from '@/utils/markdown';
 
 const props = defineProps<{ 
   tools: Tool[],
@@ -227,11 +249,35 @@ const jsonErrors = reactive<Record<string, string | null>>({});
 const validationErrors = reactive<Record<string, Record<string, string>>>({});
 const expandedTool = ref<string | null>(null);
 
-function renderMarkdown(text: string) {
+function renderMarkdown(text: string): string {
   try {
-    return marked.parse(text);
-  } catch (e) {
-    return text;
+    return renderSafeMarkdown(text);
+  } catch {
+    return '';
+  }
+}
+
+function toolIcon(tool: Tool): string | undefined {
+  const icon = tool.icons?.find((candidate) => candidate.mimeType?.startsWith('image/')) ?? tool.icons?.[0];
+  if (!icon || typeof icon.src !== 'string') return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(icon.src)) return icon.src;
+  try {
+    const parsed = new URL(icon.src, globalThis.location?.href);
+    return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function toolForResult(result: ToolResultEntry): Tool | undefined {
+  return props.tools.find((tool) => tool.name === result.toolName);
+}
+
+function formatValue(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
   }
 }
 

@@ -1,6 +1,12 @@
-# Rust
+# Generated dependencies and build outputs
+/node_modules/
+**/node_modules/
 /target/
-Cargo.lock
+/src-tauri/target/
+/frontend/dist/
+/frontend/coverage/
+/dist/
+/build/
 
 # IDE
 .vscode/
@@ -8,6 +14,13 @@ Cargo.lock
 *.swp
 *.swo
 *~
+*.adoboard
+
+# Claude Code local data
+.claude/
+
+# Knowledge graph outputs
+graphify-out/
 
 # OS
 .DS_Store
@@ -15,3 +28,4 @@ Thumbs.db
 
 # Logs
 *.log
+docs/superpowers/

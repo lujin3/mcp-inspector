@@ -55,32 +55,38 @@
                     </button>
                     <!-- Dropdown Menu -->
                     <div v-if="showHistoryDropdown" class="history-dropdown animate-fadeIn">
-                       <div class="history-title">最近连接</div>
-                       <div v-if="connectionHistory.length === 0" class="history-empty">暂无历史记录</div>
+                       <div class="history-title">已保存配置</div>
+                       <div v-if="connectionHistory.length === 0" class="history-empty">暂无已保存配置</div>
                        <div v-else class="history-list">
                          <div 
                            v-for="(item, index) in connectionHistory" 
                            :key="item.timestamp" 
                            class="history-item"
-                           @click="selectHistory(item)"
+                           @click="switchConfigWithOAuth(item.id)"
                          >
                            <div class="history-item-content">
+                             <div class="history-url" :class="{ active: selectedConfigId === item.id }">{{ item.name }}</div>
                              <div class="history-url">{{ item.url }}</div>
                              <div class="history-meta">
-                               <span v-if="item.headers.length" class="history-badge">{{ item.headers.length }} Headers</span>
+                               <span v-if="item.headerCount" class="history-badge">{{ item.headerCount }} Headers</span>
                                <span class="history-time">{{ formatHistoryTime(item.timestamp) }}</span>
                              </div>
                            </div>
-                           <button 
-                             class="delete-history-btn" 
-                             @click.stop="deleteHistoryItem(index)"
-                             title="删除此记录"
-                           >
+                           <div class="history-actions">
+                             <button class="btn-icon-small" @click.stop="beginEditConfig(item.id)" title="编辑配置">编辑</button>
+                             <button class="btn-icon-small" @click.stop="moveConfig(item.id, Math.max(index - 1, 0))" :disabled="index === 0" title="上移">↑</button>
+                             <button class="btn-icon-small" @click.stop="moveConfig(item.id, Math.min(index + 1, connectionConfigs.length - 1))" :disabled="index === connectionConfigs.length - 1" title="下移">↓</button>
+                             <button
+                               class="delete-history-btn"
+                               @click.stop="deleteConfig(item.id)"
+                               title="删除此配置"
+                             >
                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                <line x1="18" y1="6" x2="6" y2="18"/>
                                <line x1="6" y1="6" x2="18" y2="18"/>
                              </svg>
-                           </button>
+                             </button>
+                           </div>
                          </div>
                        </div>
                     </div>
@@ -92,6 +98,11 @@
                     ></div>
                   </div>
                 </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="config-name">配置名称</label>
+                <input id="config-name" class="form-input" v-model="configNameInput" placeholder="例如：本地开发" :disabled="connectionStatus === 'connected'" />
               </div>
 
               <!-- Headers -->
@@ -114,7 +125,7 @@
                     <input
                       v-model="header.value"
                       class="form-input header-value"
-                      placeholder="Header 值"
+                      placeholder="Token（自动加 Bearer 前缀）"
                       :disabled="connectionStatus === 'connected'"
                     />
                     <button 
@@ -143,19 +154,71 @@
                 </button>
               </div>
 
+              <p v-if="!runningInTauri" class="panel-subtitle">
+                浏览器模式在连接收到 401 时自动完成 OAuth 发现、PKCE 与回调，令牌仅驻留内存。
+              </p>
+              <section v-if="!runningInTauri" class="oauth-panel" aria-labelledby="browser-oauth-title">
+                <h3 id="browser-oauth-title">浏览器 OAuth 授权</h3>
+                <p class="panel-subtitle">连接受保护服务器时自动开始；无需填写任何授权参数。</p>
+                <ol class="oauth-stages" aria-label="浏览器 OAuth 授权阶段">
+                  <li v-for="(stage, index) in browserOAuthStages" :key="stage" :class="authorizationStageClass(browserOAuthState, index, browserOAuthStages.length)">
+                    <span class="oauth-stage-marker" aria-hidden="true">{{ index + 1 }}</span>
+                    <span>{{ stage }}</span>
+                  </li>
+                </ol>
+                <p v-if="hasManualHeaders" class="oauth-error" role="alert">OAuth 与手动请求头不能同时使用。请清空请求头值后再授权或连接。</p>
+                <div class="action-buttons">
+                  <button v-if="browserOAuthBusy" class="btn btn-danger" @click="cancelBrowserOAuth">取消授权</button>
+                </div>
+                <p v-if="browserOAuthState === 'starting'" role="status" aria-live="polite">正在发现授权服务器…</p>
+                <p v-else-if="browserOAuthState === 'waiting-for-callback'" role="status" aria-live="polite">正在等待同源授权回调…</p>
+                <p v-else-if="browserOAuthState === 'authorized'" role="status" aria-live="polite">浏览器 OAuth 与 MCP 握手已完成。</p>
+                <p v-if="browserOAuthError" class="oauth-error" role="alert">{{ browserOAuthError }}</p>
+              </section>
+              <section v-if="runningInTauri" class="oauth-panel" aria-labelledby="oauth-title">
+                <h3 id="oauth-title">OAuth 授权</h3>
+                <p class="panel-subtitle">连接受保护服务器时自动开始；令牌只保存在桌面安全存储。</p>
+                <ol class="oauth-stages" aria-label="桌面 OAuth 授权阶段">
+                  <li v-for="(stage, index) in desktopOAuthStages" :key="stage" :class="authorizationStageClass(oauthState, index, desktopOAuthStages.length)">
+                    <span class="oauth-stage-marker" aria-hidden="true">{{ index + 1 }}</span>
+                    <span>{{ stage }}</span>
+                  </li>
+                </ol>
+                <p v-if="hasManualHeaders" class="oauth-error" role="alert">OAuth 与手动请求头不能同时使用。请清空请求头值后再授权或连接。</p>
+                <div class="action-buttons">
+                  <button v-if="oauthBusy" class="btn btn-danger" @click="cancelOAuth">取消授权</button>
+                </div>
+                <p v-if="oauthState === 'starting'" role="status" aria-live="polite">正在发现授权服务器…</p>
+                <p v-else-if="oauthState === 'waiting-for-callback'" role="status" aria-live="polite">
+                  请在系统浏览器中完成授权。回调地址：{{ oauthRedirectUri }}
+                </p>
+                <p v-else-if="oauthState === 'authorized'" role="status" aria-live="polite">
+                  {{ connectionStatus === 'connected' && oauthAuthorizedConfigId === selectedConfigId && oauthAuthorizedResource === serverUrl.trim() ? 'OAuth 握手完成，MCP 会话已连接。' : connectionStatus === 'error' ? 'OAuth 授权已完成，但 MCP 连接失败；可重试连接。' : oauthAuthorizedConfigId !== selectedConfigId || oauthAuthorizedResource !== serverUrl.trim() ? 'OAuth 授权绑定到其他配置或资源；恢复对应地址后可连接。' : '授权完成，正在建立经过 OAuth 握手的 MCP 会话…' }}
+                </p>
+                <p v-if="oauthError" class="oauth-error" role="alert">{{ oauthError }}</p>
+              </section>
+
               <!-- Action Buttons -->
               <div class="action-buttons">
-                <button 
+                <button
                   v-if="connectionStatus !== 'connected'"
-                  class="btn btn-primary" 
-                  :disabled="isConnecting" 
-                  @click="connectToServer"
+                  class="btn btn-secondary"
+                  :disabled="isConnecting || !serverUrl.trim()"
+                  @click="commitConfigDraft"
+                >
+                  {{ editingConfigId ? '更新配置' : '保存配置' }}
+                </button>
+                <button
+                  v-if="connectionStatus !== 'connected'"
+                  class="btn btn-primary"
+                  :disabled="isConnecting || oauthBusy || (oauthState === 'authorized' && (oauthAuthorizedConfigId !== selectedConfigId || oauthAuthorizedResource !== serverUrl.trim())) || (oauthState === 'authorized' && oauthAuthorizedConfigId === selectedConfigId && oauthAuthorizedResource === serverUrl.trim() && hasManualHeaders)"
+                  @click="connectCurrentTransport"
                 >
                   <svg v-if="!isConnecting" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
                   </svg>
                   <span v-else class="loading-spinner"></span>
-                  {{ isConnecting ? '连接中...' : '连接服务器' }}
+                  {{ isConnecting ? '连接中...' : (oauthState === 'authorized' && oauthAuthorizedConfigId === selectedConfigId && oauthAuthorizedResource === serverUrl.trim() ? 'OAuth 连接' : '连接服务器') }}
                 </button>
                 <button 
                   v-else
@@ -168,7 +231,7 @@
                   </svg>
                   断开连接
                 </button>
-                <button class="btn btn-secondary" @click="restartConnection" title="重启连接">
+                <button class="btn btn-secondary" @click="restartCurrentConnection" title="重启连接">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
                   </svg>
@@ -259,6 +322,9 @@
                 <div>
                   <h2>Inspector</h2>
                   <p class="panel-subtitle">探索工具、资源和提示</p>
+                  <p v-if="negotiatedProtocolVersion" class="panel-subtitle">
+                    MCP {{ negotiatedProtocolVersion }} · {{ serverInfo?.name || '服务器信息未提供' }}
+                  </p>
                 </div>
               </div>
               
@@ -303,15 +369,19 @@
 
               <!-- Resources Tab -->
               <div v-else-if="activeTab === 'resources'" class="tab-panel animate-fadeIn">
-                <ResourcePanel :resources="resources" />
+                <ResourcePanel :resources="resources" :inspector="resourceInspector" />
               </div>
 
               <!-- Prompts Tab -->
               <div v-else-if="activeTab === 'prompts'" class="tab-panel animate-fadeIn">
-                <PromptPanel :prompts="prompts" />
+                <PromptPanel :prompts="prompts" :api="mcpApi" :url="serverUrl" :headers="headerInputs" :next-cursor="promptsNextCursor" @load-more="loadMorePrompts" />
               </div>
             </div>
           </section>
+          <ServerRequestPanel
+            :pending-requests="pendingServerRequests"
+            @respond="respondToServerRequestById"
+          />
         </div>
       </div>
     </main>
@@ -319,121 +389,59 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import HeaderBar from './components/HeaderBar.vue';
 import ToolList from './components/ToolList.vue';
 import ResourcePanel from './components/ResourcePanel.vue';
 import PromptPanel from './components/PromptPanel.vue';
-import type { Tool, Resource, Prompt, HeaderPair, ConnectResult, ToolCallPayload } from '@/types';
-import { mcpApi, isRunningInTauri } from '@/services/mcpApi';
+import ServerRequestPanel from './components/ServerRequestPanel.vue';
+import { isRunningInTauri, mcpApi } from '@/services/mcpApi';
+import { createConnectionSession } from '@/composables/useConnectionSession';
+import { createDesktopOAuthFlow } from '@/composables/useDesktopOAuth';
+import { createBrowserOAuthFlow } from '@/composables/useBrowserOAuth';
 
-interface ConnectionConfig {
-  url: string;
-  headers: HeaderPair[];
-  timestamp: number;
-}
-
-
-// Theme initialization removed as we are now single-theme
-const serverUrl = ref('http://localhost:8000/mcp');
-const headerInputs = ref<HeaderPair[]>([{ name: '', value: '' }]);
-const connectionStatus = ref<'disconnected' | 'connecting' | 'connected' | 'error'>('disconnected');
-const isConnecting = ref(false);
-const lastConnectSummary = ref('');
-const tools = ref<Tool[]>([]);
-const resources = ref<Resource[]>([]);
-const prompts = ref<Prompt[]>([]);
-const logs = ref<string[]>([]);
-const historyLimit = 5;
-const HISTORY_SUMMARY_LENGTH = 100;
-const historyExpanded = ref(false);
-const runningInTauri = ref(isRunningInTauri());
-
-// Connection History
-const connectionHistory = ref<ConnectionConfig[]>([]);
-const showHistoryDropdown = ref(false);
-
-onMounted(() => {
-  loadHistory();
+const runningInTauri = isRunningInTauri();
+const oauthAuthorizedConfigId = ref<string | null>(null);
+const oauthAuthorizedResource = ref<string | null>(null);
+const oauthFlow = createDesktopOAuthFlow(mcpApi, {}, async (payload) => {
+  oauthAuthorizedConfigId.value = payload.config_id;
+  oauthAuthorizedResource.value = payload.resource;
+  if (selectedConfigId.value !== payload.config_id || serverUrl.value.trim() !== payload.resource) return;
+  // No isConnecting guard here: the flow starts fire-and-forget from the 401
+  // handler inside the outer connect await; by callback time that connect
+  // has settled, and guarding would silently drop this reconnect.
+  await connectToServer(payload.config_id);
+  if (connectionStatus.value !== 'connected') throw new Error(lastConnectionError.value || 'MCP handshake failed');
 });
+const oauthState = oauthFlow.state;
+const oauthRedirectUri = oauthFlow.redirectUri;
+const oauthError = oauthFlow.error;
+const oauthBusy = computed(() => ['starting', 'waiting-for-callback'].includes(oauthState.value));
+const hasManualHeaders = computed(() => headerInputs.value.some(({ name, value }) => name.trim() && value.trim()));
+const browserOAuthFlow = createBrowserOAuthFlow(mcpApi, {
+  getBinding: () => selectedConfigId.value && serverUrl.value.trim()
+    ? { config_id: selectedConfigId.value, resource: serverUrl.value.trim() }
+    : null,
+  onAuthorized: async (binding) => {
+    oauthAuthorizedConfigId.value = binding.config_id;
+    oauthAuthorizedResource.value = binding.resource;
+    if (selectedConfigId.value !== binding.config_id || serverUrl.value.trim() !== binding.resource) return;
+    await connectToServer(binding.config_id);
+    if (connectionStatus.value !== 'connected') throw new Error(lastConnectionError.value || 'MCP handshake failed');
+  },
+});
+const browserOAuthState = browserOAuthFlow.state;
+const browserOAuthError = browserOAuthFlow.error;
+const browserOAuthBusy = computed(() => ['starting', 'waiting-for-callback'].includes(browserOAuthState.value));
+const desktopOAuthStages = ['发现授权服务器', '准备 PKCE 事务', '等待系统浏览器回调', '换票并完成 MCP 握手'];
+const browserOAuthStages = ['发现授权服务器', '准备同源 PKCE 事务', '等待顶层页面回调', '换票并完成 MCP 握手'];
 
-function loadHistory() {
-  const saved = localStorage.getItem('mcp-connection-history');
-  if (saved) {
-    try {
-      connectionHistory.value = JSON.parse(saved);
-      // Auto-fill from latest history if available
-      if (connectionHistory.value.length > 0) {
-        const latest = connectionHistory.value[0];
-        serverUrl.value = latest.url;
-        if (latest.headers && latest.headers.length > 0) {
-          headerInputs.value = JSON.parse(JSON.stringify(latest.headers));
-        }
-      } else {
-        // Default fallback if history array is empty
-        serverUrl.value = 'http://localhost:8080/mcp';
-      }
-    } catch {
-      connectionHistory.value = [];
-      serverUrl.value = 'http://localhost:8080/mcp';
-    }
-  } else {
-    // No history saved at all
-    serverUrl.value = 'http://localhost:8080/mcp';
-  }
-}
-
-function saveHistory(url: string, headers: HeaderPair[]) {
-  const newConfig: ConnectionConfig = {
-    url,
-    headers,
-    timestamp: Date.now()
-  };
-
-  // Remove duplicate (same URL) to update its position/info
-  const existingIndex = connectionHistory.value.findIndex(c => c.url === url);
-  if (existingIndex !== -1) {
-    connectionHistory.value.splice(existingIndex, 1);
-  }
-
-  // Add to top
-  connectionHistory.value.unshift(newConfig);
-
-  // Keep top 10
-  if (connectionHistory.value.length > 10) {
-    connectionHistory.value.pop();
-  }
-
-  localStorage.setItem('mcp-connection-history', JSON.stringify(connectionHistory.value));
-}
-
-function selectHistory(config: ConnectionConfig) {
-  serverUrl.value = config.url;
-  // Deep copy headers to avoid reference issues
-  headerInputs.value = config.headers.length > 0 
-    ? JSON.parse(JSON.stringify(config.headers)) 
-    : [{ name: '', value: '' }];
-  showHistoryDropdown.value = false;
-}
-
-function deleteHistoryItem(index: number) {
-  connectionHistory.value.splice(index, 1);
-  localStorage.setItem('mcp-connection-history', JSON.stringify(connectionHistory.value));
-}
-
-function formatHistoryTime(timestamp: number) {
-  return new Date(timestamp).toLocaleString();
-}
-
-type InspectorTab = 'tools' | 'resources' | 'prompts';
-
-interface ToolResultEntry {
-  id: string;
-  toolName: string;
-  status: 'success' | 'error';
-  message: string;
-  payload?: string;
-  timestamp: string;
+function authorizationStageClass(state: string, index: number, total: number): string {
+  if (state === 'failed') return 'failed';
+  if (state === 'idle') return 'pending';
+  if (state === 'authorized') return 'complete';
+  const activeIndex = state === 'starting' ? 0 : state === 'waiting-for-callback' ? Math.min(2, total - 1) : total - 1;
+  return index < activeIndex ? 'complete' : index === activeIndex ? 'active' : 'pending';
 }
 
 const tabOptions = [
@@ -442,200 +450,174 @@ const tabOptions = [
   { value: 'prompts', label: 'Prompts' },
 ] as const;
 
-const activeTab = ref<InspectorTab>('tools');
-const toolResults = ref<ToolResultEntry[]>([]);
-const MAX_TOOL_RESULTS = 1;
-const MAX_LOGS = 200;
-const callingTools = ref(new Set<string>());
+const {
+  serverUrl,
+  headerInputs,
+  connectionStatus,
+  isConnecting,
+  lastConnectSummary,
+  negotiatedProtocolVersion,
+  serverCapabilities,
+  serverInfo,
+  clientInfo,
+  sessionId,
+  pendingServerRequests,
+  respondToServerRequest,
+  dispose,
+  tools,
+  resources,
+  resourceInspector,
+  prompts,
+  promptsNextCursor,
+  loadMorePrompts,
+  logs,
+  historyExpanded,
+  visibleHistory,
+  toolResults,
+  callingTools,
+  activeTab,
+  connectionHistory,
+  connectionConfigs,
+  selectedConfigId,
+  configNameInput,
+  editingConfigId,
+  showHistoryDropdown,
+  summarizeLog,
+  addHeaderRow,
+  removeHeaderRow,
+  clearLogs,
+  loadHistory,
+  selectHistory,
+  selectConfig,
+  deleteConfig,
+  commitConfigDraft,
+  saveConfig,
+  deleteHistoryItem,
+  formatHistoryTime,
+  getTabCount,
+  connectToServer,
+  switchConfig,
+  beginEditConfig,
+  moveConfig,
+  disconnect,
+  restartConnection,
+  handleCallTool,
+} = createConnectionSession({ runningInTauri });
 
-const visibleHistory = computed(() => {
-  if (historyExpanded.value) return logs.value;
-  return logs.value.slice(0, historyLimit);
-});
-
-function getTabCount(tab: InspectorTab) {
-  if (tab === 'tools') return tools.value.length || null;
-  if (tab === 'resources') return resources.value.length || null;
-  if (tab === 'prompts') return prompts.value.length || null;
-  return null;
+async function respondToServerRequestById(requestId: number | string, decision: import('@/types').ServerRequestDecision) {
+  const request = pendingServerRequests.value.find((candidate) => candidate.requestId === requestId);
+  if (request) await respondToServerRequest(request, decision);
 }
 
-function pushLog(message: string) {
-  logs.value.unshift(message);
-  if (logs.value.length > MAX_LOGS) logs.value.pop();
+// A 401 Bearer challenge on the initial Streamable HTTP handshake starts the
+// automatic OAuth flow: no parameter input, no manual authorization button.
+mcpApi.setAuthorizationRequiredHandler((context) => startAutomaticOAuth(context));
+
+async function restartCurrentConnection() {
+  const oauthConfigId = oauthAuthorizedConfigId.value === selectedConfigId.value && oauthAuthorizedResource.value === serverUrl.value.trim()
+    ? selectedConfigId.value ?? undefined
+    : undefined;
+  await restartConnection(oauthConfigId);
 }
 
-function formatError(err: unknown) {
-  let message: string;
-  if (err instanceof Error) {
-    message = err.message;
-  } else if (typeof err === 'string') {
-    message = err;
-  } else {
-    try {
-      message = JSON.stringify(err);
-    } catch {
-      message = '未知错误';
-    }
-  }
-  if (!runningInTauri.value && message === 'Load failed') {
-    return `${message}（可能因 CORS 限制导致）`;
-  }
-  return message;
+async function switchConfigWithOAuth(id: string) {
+  const config = connectionConfigs.value.find((item) => item.id === id);
+  const useOAuth = id === oauthAuthorizedConfigId.value && config?.url === oauthAuthorizedResource.value;
+  await switchConfig(id, useOAuth ? id : undefined);
 }
 
-function summarizeLog(entry: string) {
-  const firstLine = entry.split('\n')[0] || entry;
-  if (firstLine.length <= HISTORY_SUMMARY_LENGTH) {
-    return firstLine;
-  }
-  return `${firstLine.slice(0, HISTORY_SUMMARY_LENGTH)}…`;
-}
-
-function addHeaderRow() {
-  headerInputs.value.push({ name: '', value: '' });
-}
-
-function removeHeaderRow(index: number) {
-  if (headerInputs.value.length === 1) {
-    headerInputs.value[0] = { name: '', value: '' };
+/** Starts OAuth with automatic discovery: no resource, issuer, scope, client,
+ * or callback parameters are ever taken from user input. The 401 handler
+ * fires inside the connect await, so isConnecting is true at this point —
+ * the flows guard against re-entry themselves; do not gate on it here.
+ * When the user pasted a protected URL without saving a configuration yet,
+ * persist one first so the backend authorization flow (and its config-bound
+ * credentials) has a stable config id to bind to.
+ * The desktop flow is started but not awaited: awaiting it here would run
+ * the onAuthorized reconnect while the outer connect still holds
+ * isConnecting, silently dropping the reconnect (the user would have to
+ * press connect again). The flow itself reconnects after the callback. */
+async function startAutomaticOAuth(context: { config_id: string | null; resource: string; challenge?: string | null }) {
+  const configId = context.config_id ?? selectedConfigId.value ?? ensureConfigForUrl(context.resource);
+  if (!configId || !context.resource) return;
+  if (runningInTauri) {
+    void oauthFlow.start({
+      config_id: configId,
+      resource: context.resource,
+      client_name: configNameInput.value || 'MCP Inspector',
+    });
     return;
   }
-  headerInputs.value.splice(index, 1);
-}
-
-function clearLogs() {
-  logs.value = [];
-}
-
-function pushToolResult(entry: ToolResultEntry) {
-  toolResults.value.unshift(entry);
-  if (toolResults.value.length > MAX_TOOL_RESULTS) {
-    toolResults.value.pop();
+  if (hasManualHeaders.value) return;
+  const origin = globalThis.location?.origin;
+  if (!origin) {
+    browserOAuthFlow.cancel();
+    return;
   }
+  await browserOAuthFlow.start({
+    config_id: configId,
+    resource: context.resource,
+    redirect_uri: `${origin}/oauth/callback`,
+    challenge: context.challenge ?? undefined,
+  });
 }
 
-async function refreshCatalog() {
+/** A 401-handled connect can arrive before any configuration was saved (the
+ * user just pasted a URL). Creates one named after the URL host so the
+ * backend has a stable config id to bind credentials to, then returns it. */
+function ensureConfigForUrl(url: string): string | null {
   try {
-    tools.value = await mcpApi.listTools();
-  } catch (err) {
-    pushLog(`[${new Date().toLocaleTimeString()}] list_tools 错误: ${formatError(err)}`);
-  }
-  try {
-    resources.value = await mcpApi.listResources();
-  } catch (err) {
-    pushLog(`[${new Date().toLocaleTimeString()}] list_resources 错误: ${formatError(err)}`);
-  }
-  try {
-    prompts.value = await mcpApi.listPrompts();
-  } catch (err) {
-    pushLog(`[${new Date().toLocaleTimeString()}] list_prompts 错误: ${formatError(err)}`);
-  }
-}
-
-async function connectToServer() {
-  if (isConnecting.value) return;
-  isConnecting.value = true;
-  connectionStatus.value = 'connecting';
-
-  const preparedHeaders = headerInputs.value
-    .map((header) => ({ name: header.name.trim(), value: header.value.trim() }))
-    .filter((header) => header.name && header.value);
-
-  try {
-    const connectTask = (async () => {
-      pushLog(`[${new Date().toLocaleTimeString()}] 正在连接: ${serverUrl.value}`);
-      return await mcpApi.connect(serverUrl.value, preparedHeaders);
-    })();
-
-    const timeoutPromise = new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('连接超时 (15s)')), 15000);
-    });
-
-    const result = await Promise.race([connectTask, timeoutPromise]) as ConnectResult;
-    
-    connectionStatus.value = result.connected ? 'connected' : 'disconnected';
-    lastConnectSummary.value = `${result.url}`;
-    pushLog(`[${new Date().toLocaleTimeString()}] 连接成功`);
-    if (result.connected) {
-      await refreshCatalog();
-    }
-  } catch (err) {
-    connectionStatus.value = 'error';
-    tools.value = [];
-    resources.value = [];
-    prompts.value = [];
-    pushLog(`[${new Date().toLocaleTimeString()}] 连接失败: ${formatError(err)}`);
-  } finally {
-    isConnecting.value = false;
-  }
-  
-  // Save history on success
-  if (connectionStatus.value === 'connected') {
-    saveHistory(serverUrl.value, preparedHeaders);
-  }
-}
-
-async function disconnect() {
-  connectionStatus.value = 'disconnected';
-  tools.value = [];
-  resources.value = [];
-  prompts.value = [];
-  toolResults.value = [];
-  logs.value = [];
-  lastConnectSummary.value = '';
-}
-
-async function restartConnection() {
-  await disconnect();
-  await connectToServer();
-}
-
-function createToolResultId() {
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function buildPayloadString(value: unknown) {
-  if (value === undefined) return '';
-  try {
-    return JSON.stringify(value, null, 2);
+    const config = saveConfig(configNameInput.value || new URL(url).host, url, headerInputs.value);
+    return config.id;
   } catch {
-    return String(value);
+    // saveConfig throws on an invalid URL; the connect already failed on it.
+    return null;
   }
 }
 
-async function handleCallTool(payload: ToolCallPayload) {
-  const timestamp = new Date().toLocaleTimeString();
-  
-  // 清空该工具的旧结果
-  toolResults.value = toolResults.value.filter(r => r.toolName !== payload.name);
-  
-  callingTools.value.add(payload.name);
+async function cancelOAuth() {
+  await oauthFlow.cancel();
+}
+
+function cancelBrowserOAuth() {
+  browserOAuthFlow.cancel();
+}
+
+async function restoreBrowserOAuthCallback() {
+  if (runningInTauri || globalThis.location?.pathname !== '/oauth/callback') return;
+  const binding = selectedConfigId.value && serverUrl.value.trim()
+    ? { config_id: selectedConfigId.value, resource: serverUrl.value.trim() }
+    : null;
+  if (!binding) return;
+  browserOAuthFlow.resume(binding);
   try {
-    const result = await mcpApi.callTool(payload.name, payload.args);
-    pushLog(`[${timestamp}] Tool "${payload.name}" 成功`);
-    pushToolResult({
-      id: createToolResultId(),
-      toolName: payload.name,
-      status: 'success',
-      message: '调用成功',
-      payload: buildPayloadString(result),
-      timestamp,
-    });
-  } catch (err) {
-    const message = formatError(err);
-    pushLog(`[${timestamp}] Tool "${payload.name}" 失败: ${message}`);
-    pushToolResult({
-      id: createToolResultId(),
-      toolName: payload.name,
-      status: 'error',
-      message,
-      timestamp,
-    });
-  } finally {
-    callingTools.value.delete(payload.name);
+    await browserOAuthFlow.completeCallback(globalThis.location.href, globalThis.location, globalThis.history, globalThis.sessionStorage);
+  } catch {
+    // The composable exposes a sanitized error for the OAuth panel.
   }
 }
+
+async function connectCurrentTransport() {
+  if (oauthState.value === 'authorized' && oauthAuthorizedConfigId.value === selectedConfigId.value && oauthAuthorizedResource.value === serverUrl.value.trim() && connectionStatus.value !== 'connected') {
+    oauthFlow.clearError();
+    const authorizedConfigId = selectedConfigId.value;
+    await connectToServer(authorizedConfigId ?? undefined);
+    return;
+  }
+  await connectToServer(oauthAuthorizedConfigId.value === selectedConfigId.value && oauthAuthorizedResource.value === serverUrl.value.trim() ? selectedConfigId.value ?? undefined : undefined);
+}
+
+onMounted(() => {
+  loadHistory();
+  void restoreBrowserOAuthCallback();
+});
+
+onUnmounted(() => {
+  mcpApi.setAuthorizationRequiredHandler(undefined);
+  dispose();
+  void oauthFlow.cancel();
+  browserOAuthFlow.cancel();
+});
 </script>
 
 <style scoped>
@@ -1056,6 +1038,78 @@ async function handleCallTool(payload: ToolCallPayload) {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+.oauth-panel {
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.28));
+  border-radius: 12px;
+  background: var(--bg-secondary, rgba(15, 23, 42, 0.24));
+}
+
+.oauth-panel h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.oauth-stages {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.oauth-stages li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+}
+
+.oauth-stage-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 50%;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.oauth-stages li.active {
+  color: var(--primary-color);
+}
+
+.oauth-stages li.active .oauth-stage-marker {
+  border-color: var(--primary-color);
+  background: rgba(139, 92, 246, 0.15);
+}
+
+.oauth-stages li.complete {
+  color: var(--success);
+}
+
+.oauth-stages li.complete .oauth-stage-marker {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: var(--success-bg);
+}
+
+.oauth-stages li.failed {
+  color: var(--error);
+}
+
+.oauth-stages li.failed .oauth-stage-marker {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: var(--error-bg);
+}
+
+.oauth-error {
+  color: var(--color-danger, #ef4444);
 }
 
 .connection-info {

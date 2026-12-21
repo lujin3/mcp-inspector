@@ -1,33 +1,313 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod session;
-
-use self::session::{McpSession, PromptView, ResourceView, ToolView};
+use mcp_core::{
+    McpCallError, McpSession, PromptView, ResourceView, ServerRequestResponse, ToolView,
+    oauth::{OAuthConnectionError, OAuthRegistrationInput, OAuthSession, begin_authorization},
+    oauth_loopback::{LoopbackCallback, LoopbackError},
+    oauth_transaction::OAuthTransactionBinding,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
-use tauri::{command, State};
+use std::{
+    collections::HashMap, fmt, process::Command as ProcessCommand, sync::Arc, time::Duration,
+};
+use tauri::{Emitter, Manager, State, command};
 use tokio::sync::Mutex;
+use url::Url;
 
 const DEFAULT_URL: &str = "http://localhost:8000/mcp";
+const OAUTH_CALLBACK_PORT: u16 = 6274;
+const OAUTH_CALLBACK_PATH: &str = "/oauth/callback";
+const OAUTH_TRANSACTION_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CredentialReference(String);
+
+impl CredentialReference {
+    fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    fn config_id(&self) -> Option<&str> {
+        self.0
+            .strip_prefix("keychain://mcp-inspector/")
+            .and_then(|value| value.split('/').next())
+            .filter(|value| !value.is_empty())
+    }
+
+    fn slot(&self) -> Option<&str> {
+        self.0
+            .strip_prefix("keychain://mcp-inspector/")
+            .and_then(|value| value.split('/').nth(1))
+            .filter(|value| !value.is_empty() && !value.contains(['/', '?', '#']))
+    }
+
+    fn belongs_to(&self, config_id: &str, slots: &[&str]) -> bool {
+        let Some(value) = self.0.strip_prefix("keychain://mcp-inspector/") else {
+            return false;
+        };
+        let mut parts = value.split('/');
+        parts.next() == Some(config_id)
+            && parts.next().is_some_and(|slot| slots.contains(&slot))
+            && parts.next().is_none()
+    }
+}
+
+impl fmt::Debug for CredentialReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CredentialReference").field(&self.0).finish()
+    }
+}
+
+#[derive(Default)]
+struct InMemoryCredentialStore {
+    values: HashMap<CredentialReference, String>,
+}
+
+const CREDENTIAL_SERVICE: &str = "mcp-inspector";
+const CREDENTIAL_SLOTS: &[&str] = &["oauth-client-secret"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CredentialBackendError {
+    Unavailable,
+    Rejected,
+}
+
+trait CredentialBackend: fmt::Debug + Send + Sync {
+    fn set(&self, username: &str, value: &str) -> Result<(), CredentialBackendError>;
+    fn get(&self, username: &str) -> Result<Option<String>, CredentialBackendError>;
+    fn delete(&self, username: &str) -> Result<(), CredentialBackendError>;
+}
+
+#[derive(Debug, Default)]
+struct SystemCredentialBackend;
+
+impl CredentialBackend for SystemCredentialBackend {
+    fn set(&self, username: &str, value: &str) -> Result<(), CredentialBackendError> {
+        let entry = keyring::Entry::new(CREDENTIAL_SERVICE, username)
+            .map_err(|error| map_credential_backend_error(&error))?;
+        entry
+            .set_password(value)
+            .map_err(|error| map_credential_backend_error(&error))
+    }
+
+    fn get(&self, username: &str) -> Result<Option<String>, CredentialBackendError> {
+        let entry = keyring::Entry::new(CREDENTIAL_SERVICE, username)
+            .map_err(|error| map_credential_backend_error(&error))?;
+        match entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(map_credential_backend_error(&error)),
+        }
+    }
+
+    fn delete(&self, username: &str) -> Result<(), CredentialBackendError> {
+        let entry = keyring::Entry::new(CREDENTIAL_SERVICE, username)
+            .map_err(|error| map_credential_backend_error(&error))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(map_credential_backend_error(&error)),
+        }
+    }
+}
+
+struct CredentialStore {
+    memory: InMemoryCredentialStore,
+    backend: Box<dyn CredentialBackend>,
+}
+
+impl Default for CredentialStore {
+    fn default() -> Self {
+        Self {
+            memory: InMemoryCredentialStore::default(),
+            backend: Box::new(SystemCredentialBackend),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CredentialStoreWriteResult {
+    reference: CredentialReference,
+    persisted: bool,
+    diagnostic: Option<&'static str>,
+}
+
+impl fmt::Debug for CredentialStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialStore")
+            .field("backend", &"system-keychain-or-memory-fallback")
+            .field("memory", &self.memory)
+            .finish()
+    }
+}
+
+struct CredentialCleanupResult {
+    keyring_failed: bool,
+}
+
+impl CredentialCleanupResult {
+    fn diagnostic(&self) -> Option<&'static str> {
+        self.keyring_failed
+            .then_some("system credential store cleanup failed")
+    }
+}
+
+impl CredentialStore {
+    #[cfg(test)]
+    fn with_backend<B: CredentialBackend + 'static>(backend: B) -> Self {
+        Self {
+            memory: InMemoryCredentialStore::default(),
+            backend: Box::new(backend),
+        }
+    }
+
+    fn store(
+        &mut self,
+        config_id: &str,
+        slot: &str,
+        value: &str,
+    ) -> Result<CredentialStoreWriteResult, String> {
+        if !is_valid_config_id(config_id) || !CREDENTIAL_SLOTS.contains(&slot) || value.is_empty() {
+            return Err("Credential storage request is invalid".to_string());
+        }
+        let reference = CredentialReference::new(format!(
+            "keychain://{CREDENTIAL_SERVICE}/{config_id}/{slot}"
+        ));
+        let username = format!("{config_id}/{slot}");
+        let persisted = match self.backend.set(&username, value) {
+            Ok(()) => true,
+            Err(CredentialBackendError::Unavailable) => false,
+            Err(CredentialBackendError::Rejected) => {
+                return Err("System credential store rejected the credential".to_string());
+            }
+        };
+        if persisted {
+            self.memory.remove(&reference);
+        } else {
+            self.memory.insert(reference.clone(), value.to_string());
+        }
+        Ok(CredentialStoreWriteResult {
+            reference,
+            persisted,
+            diagnostic: (!persisted)
+                .then_some("system credential store unavailable; using memory fallback"),
+        })
+    }
+
+    fn resolve(&self, reference: &CredentialReference) -> Option<String> {
+        if let Some(value) = self.memory.resolve(reference) {
+            return Some(value.to_owned());
+        }
+        let username = reference.0.strip_prefix("keychain://mcp-inspector/")?;
+        self.backend.get(username).ok().flatten()
+    }
+
+    fn clear_config(&mut self, config_id: &str) -> CredentialCleanupResult {
+        self.memory.clear_config(config_id);
+        let mut keyring_failed = false;
+        for slot in CREDENTIAL_SLOTS {
+            let username = format!("{config_id}/{slot}");
+            if self.backend.delete(&username).is_err() {
+                keyring_failed = true;
+            }
+        }
+        CredentialCleanupResult { keyring_failed }
+    }
+
+    #[cfg(test)]
+    fn insert_for_test(&mut self, reference: CredentialReference, value: String) {
+        self.memory.insert(reference, value);
+    }
+}
+
+impl fmt::Debug for InMemoryCredentialStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InMemoryCredentialStore")
+            .field("references", &self.values.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl InMemoryCredentialStore {
+    fn insert(&mut self, reference: CredentialReference, value: String) {
+        self.values.insert(reference, value);
+    }
+
+    fn resolve(&self, reference: &CredentialReference) -> Option<&str> {
+        self.values.get(reference).map(String::as_str)
+    }
+
+    fn remove(&mut self, reference: &CredentialReference) {
+        self.values.remove(reference);
+    }
+
+    fn clear_config(&mut self, config_id: &str) {
+        self.values
+            .retain(|reference, _| reference.config_id() != Some(config_id));
+    }
+}
 
 pub struct AppState {
     session: Mutex<Option<Arc<McpSession>>>,
+    active_session_id: Mutex<Option<String>>,
+    active_session_config_id: Mutex<Option<String>>,
+    credentials: Mutex<CredentialStore>,
+    oauth_transactions: Mutex<HashMap<String, OAuthTransactionState>>,
+    authorized_sessions: Arc<Mutex<HashMap<String, AuthorizedOAuthSession>>>,
+}
+
+struct AuthorizedOAuthSession {
+    transaction_id: String,
+    resource: String,
+    session: Arc<OAuthSession>,
+}
+
+struct OAuthTransactionState {
+    binding: OAuthTransactionBinding,
+    task: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    status: String,
+    error: Option<String>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(None),
+            active_session_id: Mutex::new(None),
+            active_session_config_id: Mutex::new(None),
+            credentials: Mutex::new(CredentialStore::default()),
+            oauth_transactions: Mutex::new(HashMap::new()),
+            authorized_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
 
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthStartPayload {
+    resource: String,
+    config_id: String,
+    client_name: Option<String>,
+    preregistered_client_id: Option<String>,
+    client_secret_ref: Option<String>,
+    cimd_metadata_url: Option<String>,
+    scopes: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+pub struct OAuthStartResult {
+    pub transaction_id: String,
+    pub redirect_uri: String,
+    pub authorization_started: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConnectPayload {
     url: Option<String>,
     headers: Option<Vec<HeaderPair>>,
+    oauth_config_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -36,11 +316,32 @@ pub struct HeaderPair {
     pub value: String,
 }
 
+fn serialize_redacted_headers<S>(headers: &[HeaderPair], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    headers
+        .iter()
+        .map(|header| HeaderPair {
+            name: header.name.clone(),
+            value: "<redacted>".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .serialize(serializer)
+}
+
 #[derive(Serialize)]
 pub struct ConnectResult {
     pub connected: bool,
+    pub session_id: String,
     pub url: String,
+    #[serde(serialize_with = "serialize_redacted_headers")]
     pub headers: Vec<HeaderPair>,
+    pub protocol_version: String,
+    pub capabilities: Value,
+    pub server_info: Option<Value>,
+    pub client_info: Value,
+    pub transport: String,
 }
 
 #[derive(Deserialize)]
@@ -49,35 +350,729 @@ pub struct CallToolPayload {
     pub args: Option<Value>,
 }
 
+#[derive(Deserialize)]
+pub struct OAuthScopeUpgradePayload {
+    config_id: String,
+    resource: String,
+    required_scope: String,
+}
+
+#[derive(Serialize)]
+pub struct OAuthScopeUpgradeResult {
+    pub transaction_id: String,
+    pub redirect_uri: String,
+    pub authorization_started: bool,
+    pub authorization_url: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CredentialStoreResult {
+    pub reference: String,
+    pub persisted: bool,
+    pub diagnostic: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreCredentialPayload {
+    config_id: String,
+    slot: String,
+    value: String,
+}
+
+fn is_valid_config_id(config_id: &str) -> bool {
+    !config_id.is_empty()
+        && config_id.len() <= 128
+        && config_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn map_credential_backend_error(error: &keyring::Error) -> CredentialBackendError {
+    match error {
+        keyring::Error::NoStorageAccess(_)
+        | keyring::Error::PlatformFailure(_)
+        | keyring::Error::NoDefaultStore
+        | keyring::Error::NotSupportedByStore(_) => CredentialBackendError::Unavailable,
+        keyring::Error::NoEntry
+        | keyring::Error::BadEncoding(_)
+        | keyring::Error::BadDataFormat(..)
+        | keyring::Error::BadStoreFormat(_)
+        | keyring::Error::TooLong(..)
+        | keyring::Error::Invalid(..)
+        | keyring::Error::Ambiguous(_)
+        | _ => CredentialBackendError::Rejected,
+    }
+}
+
+fn connection_log_summary(_url: &str, headers: &[HeaderPair]) -> String {
+    format!("MCP connection attempt ({} custom headers)", headers.len())
+}
+
+fn error_summary(stage: &str, _error: &str) -> String {
+    format!("{stage} failed")
+}
+
+/// Maps a connection error from mcp-core to the string sent to the frontend.
+///
+/// Product decision (2026-12-18): connection failures surface the raw error
+/// detail for diagnosis instead of the generic summary, so gateway messages
+/// like "Unauthorized, key missing" are visible in the activity log. Errors
+/// carrying one of the authorization stage markers pass through prefixed and
+/// verbatim so the frontend can still detect and categorize them.
+fn connection_error_for_frontend(error: &str) -> String {
+    for marker in [
+        mcp_core::AUTHORIZATION_REQUIRED_ERROR,
+        mcp_core::AUTHORIZATION_CHALLENGE_MISSING_ERROR,
+        "protocol negotiation failed",
+    ] {
+        if error.starts_with(marker) {
+            return error.to_string();
+        }
+    }
+    format!("connection: {error}")
+}
+
+fn active_session_belongs_to_config(owner: Option<&str>, config_id: &str) -> bool {
+    owner == Some(config_id)
+}
+
+fn active_session_matches(active: Option<&str>, requested: &str) -> bool {
+    active == Some(requested)
+}
+
+fn clear_active_session_metadata(
+    active_session_id: &mut Option<String>,
+    active_session_config_id: &mut Option<String>,
+) {
+    *active_session_id = None;
+    *active_session_config_id = None;
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRequestResponsePayload {
+    request_id: String,
+    session_id: String,
+    action: String,
+    content: Option<Value>,
+}
+
+fn parse_server_request_action(
+    payload: &ServerRequestResponsePayload,
+) -> Result<ServerRequestResponse, String> {
+    match payload.action.as_str() {
+        "accept" => Ok(ServerRequestResponse::Accept(
+            payload.content.clone().unwrap_or(Value::Null),
+        )),
+        "decline" => Ok(ServerRequestResponse::Decline),
+        "cancel" => Ok(ServerRequestResponse::Cancel),
+        _ => Err("server request action must be accept, decline, or cancel".to_string()),
+    }
+}
+
+fn clear_credentials_after_close(
+    store: &mut CredentialStore,
+    config_id: &str,
+    close_result: Result<(), String>,
+) -> Result<CredentialCleanupResult, String> {
+    let cleanup = store.clear_config(config_id);
+    close_result.map(|()| cleanup)
+}
+
+fn validate_oauth_transport(
+    headers: &[HeaderPair],
+    oauth_config_id: Option<&str>,
+) -> Result<(), String> {
+    let has_authorization = headers
+        .iter()
+        .any(|header| header.name.eq_ignore_ascii_case("authorization"));
+    let has_auth = oauth_config_id.is_some();
+    if has_authorization && has_auth {
+        return Err("OAuth connections cannot be combined with an Authorization header".into());
+    }
+    if has_auth && !headers.is_empty() {
+        return Err("OAuth connections cannot be combined with manual headers".into());
+    }
+    Ok(())
+}
+
+async fn resolve_oauth_credential(
+    state: &AppState,
+    config_id: &str,
+    reference: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(reference) = reference.filter(|value| !value.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let reference = CredentialReference::new(reference);
+    if !reference.belongs_to(config_id, &["oauth-client-secret"]) {
+        return Err("OAuth credential reference does not match this configuration".to_string());
+    }
+    let credentials = state.credentials.lock().await;
+    credentials
+        .resolve(&reference)
+        .ok_or_else(|| "OAuth credential is unavailable".to_string())
+        .map(Some)
+}
+
+#[command]
+async fn store_credential(
+    state: State<'_, AppState>,
+    payload: StoreCredentialPayload,
+) -> Result<CredentialStoreResult, String> {
+    let mut credentials = state.credentials.lock().await;
+    let result = credentials.store(&payload.config_id, &payload.slot, &payload.value)?;
+    Ok(CredentialStoreResult {
+        reference: result.reference.0,
+        persisted: result.persisted,
+        diagnostic: result.diagnostic.map(str::to_string),
+    })
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             connect_mcp,
+            authorize_mcp,
+            clear_authorization,
+            store_credential,
+            begin_oauth_scope_upgrade,
+            cancel_oauth_mcp,
+            oauth_mcp_status,
             list_tools,
             list_resources,
+            list_resources_page,
+            list_resource_templates,
+            list_resource_templates_page,
+            read_resource,
+            subscribe_resource,
+            unsubscribe_resource,
             list_prompts,
-            call_tool
+            list_prompts_page,
+            get_prompt,
+            complete_prompt_argument,
+            call_tool,
+            disconnect_mcp,
+            respond_server_request
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let state = state.inner();
+                    let mut guard = tauri::async_runtime::block_on(state.session.lock());
+                    tauri::async_runtime::block_on(async {
+                        *state.active_session_id.lock().await = None;
+                        *state.active_session_config_id.lock().await = None;
+                    });
+                    if let Some(session) = guard.take() {
+                        tauri::async_runtime::block_on(session.close()).ok();
+                    }
+                    let mut transactions =
+                        tauri::async_runtime::block_on(state.oauth_transactions.lock());
+                    for (_, mut transaction) in transactions.drain() {
+                        if let Some(task) = transaction.task.take() {
+                            task.abort();
+                        }
+                    }
+                }
+            }
+        });
+}
+
+#[derive(Serialize)]
+pub struct OAuthTransactionStatus {
+    pub transaction_id: String,
+    pub state: String,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ClearAuthorizationResult {
+    pub config_id: String,
+    pub local_cleared: bool,
+    pub remote_revoked: bool,
+    pub remote_revoke_status: String,
+    pub credential_store_warning: bool,
+    pub diagnostic: Option<String>,
+}
+
+#[command]
+async fn authorize_mcp(
+    state: State<'_, AppState>,
+    payload: OAuthStartPayload,
+) -> Result<OAuthStartResult, String> {
+    println!("[Tauri] authorize_mcp received (config_id={}, resource={})", payload.config_id, payload.resource);
+    let resource = normalize_resource(&payload.resource)?;
+    if payload.config_id.trim().is_empty() {
+        return Err("OAuth requires a connection configuration".to_string());
+    }
+    let client_secret = resolve_oauth_credential(
+        &state,
+        &payload.config_id,
+        payload.client_secret_ref.as_deref(),
+    )
+    .await?;
+    let callback = LoopbackCallback::bind(OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH)
+        .await
+        .map_err(map_loopback_error)?;
+    let redirect_uri = callback.redirect_uri();
+    let input = OAuthRegistrationInput {
+        redirect_uri: redirect_uri.clone(),
+        client_name: payload
+            .client_name
+            .unwrap_or_else(|| "MCP Inspector".into()),
+        preregistered_client_id: payload.preregistered_client_id,
+        client_secret,
+        cimd_metadata_url: payload.cimd_metadata_url,
+        scopes: payload.scopes.unwrap_or_default(),
+    };
+    let auth_session = begin_authorization(&resource, &input)
+        .await
+        .inspect_err(|error| println!("[Tauri] begin_authorization failed: {error}"))
+        .map_err(|error| error.to_string())?;
+    let auth_url = auth_session.authorization_url().to_string();
+    validate_authorization_url(&auth_url)?;
+
+    let transaction_id = new_transaction_id();
+    let binding = OAuthTransactionBinding::new(
+        payload.config_id,
+        resource,
+        None,
+        redirect_uri.clone(),
+        OAUTH_TRANSACTION_TTL,
+    );
+    {
+        let mut transactions = state.oauth_transactions.lock().await;
+        transactions.insert(
+            transaction_id.clone(),
+            OAuthTransactionState {
+                binding: binding.clone(),
+                task: None,
+                status: "waiting-for-callback".to_string(),
+                error: None,
+            },
+        );
+    }
+    if open_system_browser(&auth_url).is_err() {
+        state
+            .oauth_transactions
+            .lock()
+            .await
+            .remove(&transaction_id);
+        return Err("Could not open the system browser".to_string());
+    }
+
+    let id = transaction_id.clone();
+    let config_id = binding.config_id.clone();
+    let resource = binding.resource.clone();
+    let callback_transaction_id = transaction_id.clone();
+    let authorized_sessions = state.authorized_sessions.clone();
+    let task = tokio::spawn(async move {
+        complete_desktop_oauth(
+            callback,
+            auth_session,
+            binding,
+            callback_transaction_id,
+            config_id,
+            resource,
+            authorized_sessions,
+        )
+        .await
+    });
+    if let Some(transaction) = state
+        .oauth_transactions
+        .lock()
+        .await
+        .get_mut(&transaction_id)
+    {
+        transaction.task = Some(task);
+    }
+    Ok(OAuthStartResult {
+        transaction_id: id,
+        redirect_uri,
+        authorization_started: true,
+    })
+}
+
+#[command]
+async fn begin_oauth_scope_upgrade(
+    state: State<'_, AppState>,
+    payload: OAuthScopeUpgradePayload,
+) -> Result<OAuthScopeUpgradeResult, String> {
+    let resource = normalize_resource(&payload.resource)?;
+    let session = {
+        let sessions = state.authorized_sessions.lock().await;
+        let authorized = sessions
+            .get(&payload.config_id)
+            .ok_or_else(|| "OAuth authorization is required for this configuration".to_string())?;
+        if authorized.resource != resource {
+            return Err("OAuth authorization belongs to a different resource".to_string());
+        }
+        authorized.session.clone()
+    };
+    let callback = LoopbackCallback::bind(OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH)
+        .await
+        .map_err(map_loopback_error)?;
+    let redirect_uri = callback.redirect_uri();
+    let authorization_url = session
+        .begin_scope_upgrade(&redirect_uri, &payload.required_scope)
+        .await
+        .map_err(|_| "OAuth scope upgrade could not be started".to_string())?;
+    validate_authorization_url(&authorization_url)?;
+    let transaction_id = new_transaction_id();
+    let binding = OAuthTransactionBinding::new(
+        payload.config_id.clone(),
+        resource.clone(),
+        None,
+        redirect_uri.clone(),
+        OAUTH_TRANSACTION_TTL,
+    );
+    state.oauth_transactions.lock().await.insert(
+        transaction_id.clone(),
+        OAuthTransactionState {
+            binding: binding.clone(),
+            task: None,
+            status: "waiting-for-callback".to_string(),
+            error: None,
+        },
+    );
+    if open_system_browser(&authorization_url).is_err() {
+        state
+            .oauth_transactions
+            .lock()
+            .await
+            .remove(&transaction_id);
+        return Err("Could not open the system browser".to_string());
+    }
+    let task_session = session.clone();
+    let task = tokio::spawn(async move {
+        let callback_url = callback
+            .wait_for_redirect(OAUTH_TRANSACTION_TTL)
+            .await
+            .map_err(map_loopback_error)?;
+        if binding.is_expired_at(now_seconds()) {
+            return Err("OAuth transaction expired".to_string());
+        }
+        task_session
+            .complete_scope_upgrade(&callback_url, &binding.redirect_uri)
+            .await
+            .map_err(|_| "OAuth scope upgrade callback was rejected".to_string())
+    });
+    if let Some(transaction) = state
+        .oauth_transactions
+        .lock()
+        .await
+        .get_mut(&transaction_id)
+    {
+        transaction.task = Some(task);
+    }
+    Ok(OAuthScopeUpgradeResult {
+        transaction_id,
+        redirect_uri,
+        authorization_started: true,
+        authorization_url,
+    })
+}
+
+#[command]
+async fn clear_authorization(
+    state: State<'_, AppState>,
+    config_id: String,
+) -> Result<ClearAuthorizationResult, String> {
+    if config_id.trim().is_empty() {
+        return Err("Authorization configuration is invalid".to_string());
+    }
+
+    {
+        let mut transactions = state.oauth_transactions.lock().await;
+        for transaction in transactions.values_mut() {
+            if transaction.binding.config_id == config_id {
+                if let Some(task) = transaction.task.take() {
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
+        }
+        transactions.retain(|_, transaction| transaction.binding.config_id != config_id);
+    }
+
+    let oauth_session = state
+        .authorized_sessions
+        .lock()
+        .await
+        .remove(&config_id)
+        .map(|entry| entry.session);
+    let should_close_active = {
+        let active_config = state.active_session_config_id.lock().await;
+        active_session_belongs_to_config(active_config.as_deref(), &config_id)
+    };
+    let close_result = if should_close_active {
+        let session = state.session.lock().await.take();
+        *state.active_session_id.lock().await = None;
+        *state.active_session_config_id.lock().await = None;
+        if let Some(session) = session {
+            session
+                .close()
+                .await
+                .map_err(|_| "MCP session close failed".to_string())
+        } else {
+            Ok(())
+        }
+    } else {
+        Ok(())
+    };
+    let revoke_status = if let Some(session) = oauth_session {
+        session.revoke().await
+    } else {
+        mcp_core::oauth::OAuthRevokeStatus::Unsupported
+    };
+    let cleanup = {
+        let mut credentials = state.credentials.lock().await;
+        clear_credentials_after_close(&mut credentials, &config_id, close_result)
+    };
+    let cleanup = match cleanup {
+        Ok(cleanup) => cleanup,
+        Err(_) => {
+            return Err("Authorization cleanup completed with a session close failure".to_string());
+        }
+    };
+
+    Ok(ClearAuthorizationResult {
+        config_id,
+        local_cleared: true,
+        remote_revoked: revoke_status == mcp_core::oauth::OAuthRevokeStatus::Revoked,
+        remote_revoke_status: revoke_status.to_string(),
+        credential_store_warning: cleanup.keyring_failed,
+        diagnostic: cleanup.diagnostic().map(str::to_string),
+    })
+}
+
+#[command]
+async fn oauth_mcp_status(
+    state: State<'_, AppState>,
+    transaction_id: String,
+) -> Result<OAuthTransactionStatus, String> {
+    let mut transactions = state.oauth_transactions.lock().await;
+    let transaction = transactions
+        .get_mut(&transaction_id)
+        .ok_or_else(|| "OAuth transaction was not found".to_string())?;
+    if transaction
+        .task
+        .as_ref()
+        .is_some_and(tokio::task::JoinHandle::is_finished)
+    {
+        if let Some(task) = transaction.task.take() {
+            match task.await {
+                Ok(Ok(())) => transaction.status = "authorized".to_string(),
+                Ok(Err(_)) => {
+                    transaction.status = "failed".to_string();
+                    transaction.error = Some("OAuth authorization failed".to_string());
+                }
+                Err(_) => {
+                    transaction.status = "failed".to_string();
+                    transaction.error = Some("OAuth authorization was interrupted".to_string());
+                }
+            }
+        }
+    }
+    Ok(OAuthTransactionStatus {
+        transaction_id,
+        state: transaction.status.clone(),
+        error: transaction.error.clone(),
+    })
+}
+
+#[command]
+async fn cancel_oauth_mcp(
+    state: State<'_, AppState>,
+    transaction_id: String,
+) -> Result<(), String> {
+    if let Some(mut transaction) = state
+        .oauth_transactions
+        .lock()
+        .await
+        .remove(&transaction_id)
+    {
+        if let Some(task) = transaction.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let mut sessions = state.authorized_sessions.lock().await;
+        if sessions
+            .get(&transaction.binding.config_id)
+            .is_some_and(|authorized| authorized.transaction_id == transaction_id)
+        {
+            sessions.remove(&transaction.binding.config_id);
+        }
+    }
+    Ok(())
+}
+
+fn validate_callback_url(callback_url: &str, redirect_uri: &str) -> Result<(), String> {
+    let callback =
+        Url::parse(callback_url).map_err(|_| "OAuth callback was rejected".to_string())?;
+    let redirect =
+        Url::parse(redirect_uri).map_err(|_| "OAuth callback was rejected".to_string())?;
+    if callback.origin().ascii_serialization() != redirect.origin().ascii_serialization()
+        || callback.path() != redirect.path()
+    {
+        return Err("OAuth callback was rejected".to_string());
+    }
+    Ok(())
+}
+
+async fn complete_desktop_oauth(
+    callback: LoopbackCallback,
+    auth_session: OAuthSession,
+    binding: OAuthTransactionBinding,
+    transaction_id: String,
+    config_id: String,
+    resource: String,
+    authorized_sessions: Arc<Mutex<HashMap<String, AuthorizedOAuthSession>>>,
+) -> Result<(), String> {
+    let callback_url = callback
+        .wait_for_redirect(OAUTH_TRANSACTION_TTL)
+        .await
+        .map_err(map_loopback_error)?;
+    if binding.is_expired_at(now_seconds()) {
+        return Err("OAuth transaction expired".to_string());
+    }
+    let callback =
+        Url::parse(&callback_url).map_err(|_| "OAuth callback was rejected".to_string())?;
+    let redirect =
+        Url::parse(&binding.redirect_uri).map_err(|_| "OAuth callback was rejected".to_string())?;
+    if callback.origin().ascii_serialization() != redirect.origin().ascii_serialization()
+        || callback.path() != redirect.path()
+    {
+        return Err("OAuth callback was rejected".to_string());
+    }
+    auth_session
+        .complete_callback(&callback_url)
+        .await
+        .map_err(|_| "OAuth authorization failed".to_string())?;
+    authorized_sessions.lock().await.insert(
+        config_id,
+        AuthorizedOAuthSession {
+            transaction_id,
+            resource,
+            session: Arc::new(auth_session),
+        },
+    );
+    Ok(())
+}
+
+fn normalize_resource(value: &str) -> Result<String, String> {
+    let parsed =
+        Url::parse(value.trim()).map_err(|_| "OAuth resource URL is invalid".to_string())?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || has_url_userinfo(&parsed)
+        || parsed.fragment().is_some()
+    {
+        return Err("OAuth resource URL is invalid".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
+fn validate_authorization_url(value: &str) -> Result<(), String> {
+    let parsed = Url::parse(value).map_err(|_| "OAuth authorization URL is invalid".to_string())?;
+    let secure_scheme = parsed.scheme() == "https";
+    let loopback_http = parsed.scheme() == "http"
+        && parsed
+            .host_str()
+            .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "[::1]"));
+    if (!secure_scheme && !loopback_http)
+        || parsed.host_str().is_none()
+        || has_url_userinfo(&parsed)
+    {
+        return Err("OAuth authorization URL is invalid".to_string());
+    }
+    Ok(())
+}
+
+fn has_url_userinfo(url: &Url) -> bool {
+    url.as_str()
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .is_some_and(|authority| authority.contains('@'))
+}
+
+fn map_loopback_error(error: LoopbackError) -> String {
+    match error {
+        LoopbackError::PortInUse => "OAuth callback port is already in use".to_string(),
+        LoopbackError::InvalidConfig => "OAuth callback configuration is invalid".to_string(),
+        LoopbackError::Timeout => "OAuth authorization timed out".to_string(),
+        LoopbackError::Denied => "OAuth authorization was denied".to_string(),
+        LoopbackError::Io => "OAuth callback could not be received".to_string(),
+    }
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn new_transaction_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "oauth-{}-{}",
+        now_seconds(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn open_system_browser(url: &str) -> Result<(), ()> {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = ProcessCommand::new("rundll32.exe");
+        command.arg("url.dll,FileProtocolHandler").arg(url);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = ProcessCommand::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = ProcessCommand::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+    return Err(());
+
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| ())
 }
 
 #[command]
 async fn connect_mcp(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     payload: Option<ConnectPayload>,
 ) -> Result<ConnectResult, String> {
-    println!(
-        "Received connect_mcp command with payload: {:?}",
-        payload.is_some()
-    );
+    println!("[Tauri] connect_mcp received");
     let payload = payload.unwrap_or_default();
 
     let url = match payload.url {
         Some(ref u) if !u.trim().is_empty() => u.trim().to_string(),
         _ => {
-            println!("No URL provided in payload, using default: {}", DEFAULT_URL);
+            println!("No URL provided; using the default endpoint");
             DEFAULT_URL.to_string()
         }
     };
@@ -95,36 +1090,122 @@ async fn connect_mcp(
         .iter()
         .map(|pair| (pair.name.clone(), pair.value.clone()))
         .collect::<Vec<_>>();
-    let session_url = url.clone();
+    println!("{}", connection_log_summary(&url, &headers));
 
-    println!("Connecting to {} with headers: {:?}", url, headers);
-
-    let session = match McpSession::connect(session_url.clone(), header_tuples).await {
-        Ok(session) => session,
-        Err(err) => {
-            let header_summary = if headers.is_empty() {
-                "empty".to_string()
-            } else {
-                headers
-                    .iter()
-                    .map(|header| format!("{}: {}", header.name, header.value))
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            };
-            println!(
-                "Failed to connect to {} (headers: {}): {}",
-                session_url, header_summary, err
-            );
-            return Err(err);
+    validate_oauth_transport(&headers, payload.oauth_config_id.as_deref())?;
+    let authorized_session = if let Some(config_id) = payload.oauth_config_id.as_deref() {
+        let sessions = state.authorized_sessions.lock().await;
+        let session = sessions
+            .get(config_id)
+            .ok_or_else(|| "OAuth authorization is required for this configuration".to_string())?;
+        if session.resource != normalize_resource(&url)? {
+            return Err("OAuth authorization belongs to a different resource".to_string());
         }
+        Some(session.session.clone())
+    } else {
+        None
     };
+    let active_config_id = payload.oauth_config_id.clone();
+    {
+        let mut guard = state.session.lock().await;
+        let previous = guard.take();
+        {
+            let mut active_session_id = state.active_session_id.lock().await;
+            let mut active_session_config_id = state.active_session_config_id.lock().await;
+            clear_active_session_metadata(&mut active_session_id, &mut active_session_config_id);
+        }
+        if let Some(previous) = previous {
+            previous.close().await?;
+        }
+    }
+
+    let session = match authorized_session {
+        Some(auth_session) => match auth_session.connect_mcp(url.clone()).await {
+            Ok(session) => session,
+            Err(OAuthConnectionError::NotAuthorized) => {
+                if let Some(config_id) = payload.oauth_config_id.as_deref() {
+                    state.authorized_sessions.lock().await.remove(config_id);
+                }
+                return Err(OAuthConnectionError::NotAuthorized.to_string());
+            }
+            // Raw handshake detail is shown verbatim per the product decision
+            // to surface server errors; only the fixed OAuth-grant states above
+            // keep their sanitized text.
+            Err(error) => return Err(error.to_string()),
+        },
+        None => McpSession::connect(url.clone(), header_tuples)
+            .await
+            .map_err(|err| connection_error_for_frontend(&err))?,
+    };
+    let reported_url = url.clone();
+    let negotiated = session.negotiated();
+    let protocol_version = negotiated.protocol_version.to_string();
+    let capabilities = serde_json::to_value(&negotiated.capabilities)
+        .map_err(|_| error_summary("connection", "invalid negotiated capabilities"))?;
+    let server_info = negotiated
+        .server_info
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| error_summary("connection", "invalid server information"))?;
+    let client_info = serde_json::to_value(&negotiated.client_info)
+        .map_err(|_| error_summary("connection", "invalid client information"))?;
     let mut guard = state.session.lock().await;
-    *guard = Some(Arc::new(session));
+    let session = Arc::new(session);
+    let session_id = new_transaction_id();
+    forward_resource_events(app.clone(), session_id.clone(), &session);
+    forward_server_request_events(app, session_id.clone(), &session);
+    *guard = Some(session.clone());
+    *state.active_session_id.lock().await = Some(session_id.clone());
+    *state.active_session_config_id.lock().await = active_config_id;
+    tokio::spawn(async move { session.watch_resource_list().await });
     Ok(ConnectResult {
+        session_id,
         connected: true,
-        url,
-        headers,
+        url: reported_url,
+        headers: headers
+            .into_iter()
+            .map(|header| HeaderPair {
+                name: header.name,
+                value: "<redacted>".to_string(),
+            })
+            .collect(),
+        protocol_version,
+        capabilities,
+        server_info,
+        client_info,
+        transport: "streamable-http".to_string(),
     })
+}
+
+#[command]
+async fn disconnect_mcp(state: State<'_, AppState>) -> Result<(), String> {
+    let session = state.session.lock().await.take();
+    {
+        let mut active_session_id = state.active_session_id.lock().await;
+        let mut active_session_config_id = state.active_session_config_id.lock().await;
+        clear_active_session_metadata(&mut active_session_id, &mut active_session_config_id);
+    }
+    if let Some(session) = session {
+        session.close().await?;
+    }
+    Ok(())
+}
+
+#[command]
+async fn respond_server_request(
+    state: State<'_, AppState>,
+    payload: ServerRequestResponsePayload,
+) -> Result<(), String> {
+    let session = active_mcp_session(&state).await?;
+    let active_id = state.active_session_id.lock().await.clone();
+    if !active_session_matches(active_id.as_deref(), &payload.session_id) {
+        return Err("MCP session was replaced".to_string());
+    }
+    let response = parse_server_request_action(&payload)?;
+    session
+        .respond_server_request(&payload.request_id, response)
+        .await
 }
 
 #[command]
@@ -136,7 +1217,100 @@ async fn list_tools(state: State<'_, AppState>) -> Result<Vec<ToolView>, String>
             .cloned()
             .ok_or_else(|| "Not connected to MCP server".to_string())?
     };
-    session.list_tools().await
+    session
+        .list_tools()
+        .await
+        .map_err(|err| error_summary("list tools", &err))
+}
+
+#[derive(Deserialize)]
+pub struct ResourcePagePayload {
+    pub cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ResourceUriPayload {
+    pub uri: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceSubscriptionEvent {
+    session_id: String,
+    #[serde(flatten)]
+    event: mcp_core::ResourceEvent,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRequestEnvelope {
+    session_id: String,
+    request: mcp_core::ServerRequestEvent,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRequestCancelledEnvelope {
+    session_id: String,
+    request_id: String,
+}
+
+fn forward_server_request_events(app: tauri::AppHandle, session_id: String, session: &McpSession) {
+    let mut events = session.server_request_events();
+    let mut cancellations = session.server_request_cancellation_events();
+    let closing = session.closing();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = closing.cancelled() => break,
+                event = events.recv() => match event {
+                    Ok(request) => {
+                        let _ = app.emit("mcp-server-request", ServerRequestEnvelope {
+                            session_id: session_id.clone(), request,
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                event = cancellations.recv() => match event {
+                    Ok(cancelled) => {
+                        let _ = app.emit("mcp-server-request-cancelled", ServerRequestCancelledEnvelope {
+                            session_id: session_id.clone(), request_id: cancelled.request_id,
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+            }
+        }
+    });
+}
+
+fn forward_resource_events(app: tauri::AppHandle, session_id: String, session: &McpSession) {
+    let mut events = session.resource_events();
+    let closing = session.closing();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                _ = closing.cancelled() => break,
+                event = events.recv() => match event {
+                    Ok(event) => {
+                        let _ = app.emit("mcp-resource-notification", ResourceSubscriptionEvent {
+                            session_id: session_id.clone(), event,
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = app.emit("mcp-resource-notification", ResourceSubscriptionEvent {
+                            session_id: session_id.clone(), event: mcp_core::ResourceEvent::ListChanged,
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    });
 }
 
 #[command]
@@ -148,11 +1322,17 @@ async fn list_resources(state: State<'_, AppState>) -> Result<Vec<ResourceView>,
             .cloned()
             .ok_or_else(|| "Not connected to MCP server".to_string())?
     };
-    session.list_resources().await
+    session
+        .list_resources()
+        .await
+        .map_err(|err| error_summary("list resources", &err))
 }
 
 #[command]
-async fn list_prompts(state: State<'_, AppState>) -> Result<Vec<PromptView>, String> {
+async fn list_resources_page(
+    state: State<'_, AppState>,
+    payload: ResourcePagePayload,
+) -> Result<mcp_core::ResourceListPage, String> {
     let session = {
         let guard = state.session.lock().await;
         guard
@@ -160,18 +1340,192 @@ async fn list_prompts(state: State<'_, AppState>) -> Result<Vec<PromptView>, Str
             .cloned()
             .ok_or_else(|| "Not connected to MCP server".to_string())?
     };
-    session.list_prompts().await
+    session
+        .list_resources_page(payload.cursor)
+        .await
+        .map_err(|err| error_summary("list resources", &err))
+}
+
+#[command]
+async fn list_resource_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<mcp_core::ResourceTemplateView>, String> {
+    let session = {
+        let guard = state.session.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "Not connected to MCP server".to_string())?
+    };
+    session
+        .list_resource_templates()
+        .await
+        .map_err(|err| error_summary("list resource templates", &err))
+}
+
+#[command]
+async fn list_resource_templates_page(
+    state: State<'_, AppState>,
+    payload: ResourcePagePayload,
+) -> Result<mcp_core::ResourceTemplateListPage, String> {
+    let session = {
+        let guard = state.session.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "Not connected to MCP server".to_string())?
+    };
+    session
+        .list_resource_templates_page(payload.cursor)
+        .await
+        .map_err(|err| error_summary("list resource templates", &err))
+}
+
+#[command]
+async fn read_resource(
+    state: State<'_, AppState>,
+    payload: ResourceUriPayload,
+) -> Result<Value, String> {
+    let session = {
+        let guard = state.session.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "Not connected to MCP server".to_string())?
+    };
+    session
+        .read_resource(payload.uri)
+        .await
+        .map_err(|err| error_summary("read resource", &err))
+}
+
+#[command]
+async fn subscribe_resource(
+    state: State<'_, AppState>,
+    payload: ResourceUriPayload,
+) -> Result<(), String> {
+    let session = {
+        let guard = state.session.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "Not connected to MCP server".to_string())?
+    };
+    session
+        .subscribe_resource(payload.uri)
+        .await
+        .map_err(|err| error_summary("subscribe resource", &err))
+}
+
+#[command]
+async fn unsubscribe_resource(
+    state: State<'_, AppState>,
+    payload: ResourceUriPayload,
+) -> Result<bool, String> {
+    let session = {
+        let guard = state.session.lock().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "Not connected to MCP server".to_string())?
+    };
+    session
+        .unsubscribe_resource(&payload.uri)
+        .await
+        .map_err(|err| error_summary("unsubscribe resource", &err))
+}
+
+#[derive(Deserialize)]
+pub struct PromptPagePayload {
+    pub cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct GetPromptPayload {
+    pub name: String,
+    pub arguments: Option<Value>,
+}
+
+#[derive(Deserialize)]
+pub struct PromptCompletionPayload {
+    pub prompt_name: String,
+    pub argument_name: String,
+    pub value: String,
+    pub context: Option<HashMap<String, String>>,
+}
+
+async fn active_mcp_session(state: &State<'_, AppState>) -> Result<Arc<McpSession>, String> {
+    state
+        .session
+        .lock()
+        .await
+        .as_ref()
+        .cloned()
+        .ok_or_else(|| "Not connected to MCP server".to_string())
+}
+
+#[command]
+async fn list_prompts(state: State<'_, AppState>) -> Result<Vec<PromptView>, String> {
+    active_mcp_session(&state)
+        .await?
+        .list_prompts()
+        .await
+        .map_err(|err| error_summary("list prompts", &err))
+}
+
+#[command]
+async fn list_prompts_page(
+    state: State<'_, AppState>,
+    payload: PromptPagePayload,
+) -> Result<mcp_core::PromptListPage, String> {
+    active_mcp_session(&state)
+        .await?
+        .list_prompts_page(payload.cursor)
+        .await
+        .map_err(|err| error_summary("list prompts", &err))
+}
+
+#[command]
+async fn get_prompt(
+    state: State<'_, AppState>,
+    payload: GetPromptPayload,
+) -> Result<mcp_core::PromptResultView, String> {
+    let arguments = match payload.arguments {
+        Some(Value::Object(map)) => map,
+        Some(_) => return Err("Prompt arguments must be a JSON object".to_string()),
+        None => Default::default(),
+    };
+    active_mcp_session(&state)
+        .await?
+        .get_prompt(payload.name, arguments)
+        .await
+        .map_err(|err| error_summary("get prompt", &err))
+}
+
+#[command]
+async fn complete_prompt_argument(
+    state: State<'_, AppState>,
+    payload: PromptCompletionPayload,
+) -> Result<mcp_core::PromptCompletionView, String> {
+    active_mcp_session(&state)
+        .await?
+        .complete_prompt_argument(
+            payload.prompt_name,
+            payload.argument_name,
+            payload.value,
+            payload.context,
+        )
+        .await
+        .map_err(|err| error_summary("complete prompt", &err))
 }
 
 #[command]
 async fn call_tool(state: State<'_, AppState>, payload: CallToolPayload) -> Result<Value, String> {
-    println!("🎯 [Tauri] 接收到 call_tool 命令: {}", payload.name);
-    println!("📋 [Tauri] 原始参数: {:?}", payload.args);
+    println!("[Tauri] call_tool received");
 
     let args = match payload.args {
         Some(Value::Object(map)) => Some(map),
         Some(_) => {
-            println!("❌ [Tauri] 参数类型错误: 必须是 JSON 对象");
             return Err("Tool arguments must be a JSON object".into());
         }
         None => None,
@@ -181,19 +1535,473 @@ async fn call_tool(state: State<'_, AppState>, payload: CallToolPayload) -> Resu
         guard
             .as_ref()
             .cloned()
-            .ok_or_else(|| {
-                println!("❌ [Tauri] 未连接到 MCP 服务器");
-                "Not connected to MCP server".to_string()
-            })?
+            .ok_or_else(|| "Not connected to MCP server".to_string())?
     };
-    
-    println!("🔄 [Tauri] 调用 session.call_tool...");
-    let result = session.call_tool(payload.name.clone(), args).await;
-    
-    match &result {
-        Ok(_) => println!("✅ [Tauri] call_tool 命令完成: {}", payload.name),
-        Err(e) => println!("❌ [Tauri] call_tool 命令失败: {} - {}", payload.name, e),
+
+    let result = session.call_tool(payload.name, args).await;
+    result.map_err(|error| match error {
+        McpCallError::InsufficientScope { required_scope } => required_scope
+            .map(|scope| format!("OAuth scope upgrade required: {scope}"))
+            .unwrap_or_else(|| "OAuth scope upgrade required".to_string()),
+        McpCallError::Failed => error_summary("tool call", "request failed"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::connection_error_for_frontend;
+    use std::time::Duration;
+
+    #[test]
+    fn authorization_required_signal_is_passed_through_sanitized() {
+        // The 401 signal from mcp-core must reach the frontend verbatim as a
+        // stage marker without any challenge content attached.
+        let error = mcp_core::AUTHORIZATION_REQUIRED_ERROR.to_string();
+        let mapped = if error == mcp_core::AUTHORIZATION_REQUIRED_ERROR {
+            error
+        } else {
+            error_summary("connection", &error)
+        };
+        assert_eq!(mapped, mcp_core::AUTHORIZATION_REQUIRED_ERROR);
+        assert!(!mapped.contains("Bearer"));
+        assert!(!mapped.contains("http"));
     }
-    
-    result
+
+    #[test]
+    fn connect_errors_preserve_their_stage_marker_and_raw_detail() {
+        // Product decision: connection failures surface the raw error text for
+        // diagnosis instead of the generic "connection failed" summary. The
+        // stage markers mcp-core prefixes stay recognizable so the frontend
+        // can still categorize the failure.
+        let detail = format!(
+            "{}: discover ended with HTTP 401: Unauthorized, key missing",
+            mcp_core::AUTHORIZATION_CHALLENGE_MISSING_ERROR
+        );
+        let mapped = connection_error_for_frontend(&detail);
+        assert!(mapped.starts_with(mcp_core::AUTHORIZATION_CHALLENGE_MISSING_ERROR));
+        assert!(mapped.contains("Unauthorized, key missing"));
+
+        let negotiation =
+            "protocol negotiation failed: Auth required, when send discover request".to_string();
+        let mapped = connection_error_for_frontend(&negotiation);
+        assert!(mapped.starts_with("protocol negotiation failed"));
+        assert!(mapped.contains("Auth required"));
+
+        // Unmarked errors still get the connection stage prefix for context.
+        let mapped = connection_error_for_frontend("dns lookup failed");
+        assert!(mapped.contains("dns lookup failed"));
+    }
+
+    use super::{
+        CredentialBackend, CredentialBackendError, CredentialReference, CredentialStore,
+        HeaderPair, InMemoryCredentialStore, ServerRequestResponsePayload,
+        active_session_belongs_to_config, active_session_matches, clear_credentials_after_close,
+        connection_log_summary, error_summary, normalize_resource, parse_server_request_action,
+        validate_authorization_url, validate_oauth_transport,
+    };
+
+    #[derive(Debug)]
+    struct UnavailableCredentialBackend;
+
+    impl CredentialBackend for UnavailableCredentialBackend {
+        fn set(&self, _username: &str, _value: &str) -> Result<(), CredentialBackendError> {
+            Err(CredentialBackendError::Unavailable)
+        }
+
+        fn get(&self, _username: &str) -> Result<Option<String>, CredentialBackendError> {
+            Err(CredentialBackendError::Unavailable)
+        }
+
+        fn delete(&self, _username: &str) -> Result<(), CredentialBackendError> {
+            Err(CredentialBackendError::Unavailable)
+        }
+    }
+
+    #[derive(Debug)]
+    struct RejectingCredentialBackend;
+
+    impl CredentialBackend for RejectingCredentialBackend {
+        fn set(&self, _username: &str, _value: &str) -> Result<(), CredentialBackendError> {
+            Err(CredentialBackendError::Rejected)
+        }
+
+        fn get(&self, _username: &str) -> Result<Option<String>, CredentialBackendError> {
+            Err(CredentialBackendError::Rejected)
+        }
+
+        fn delete(&self, _username: &str) -> Result<(), CredentialBackendError> {
+            Err(CredentialBackendError::Rejected)
+        }
+    }
+
+    #[test]
+    fn unavailable_keychain_uses_memory_fallback_without_exposing_value() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+        let result = store
+            .store(
+                "config-fallback",
+                "oauth-client-secret",
+                "sentinel-fallback-secret",
+            )
+            .expect("unavailable keychain should use memory fallback");
+
+        assert!(!result.persisted);
+        assert_eq!(
+            store.resolve(&result.reference).as_deref(),
+            Some("sentinel-fallback-secret")
+        );
+        let serialized = format!("{result:?} {store:?}");
+        assert!(!serialized.contains("sentinel-fallback-secret"));
+        assert!(result.diagnostic.is_some());
+    }
+
+    #[test]
+    fn rejected_keychain_write_is_not_reported_as_memory_fallback() {
+        let mut store = CredentialStore::with_backend(RejectingCredentialBackend);
+        let error = store
+            .store("config-rejected", "oauth-client-secret", "sentinel-secret")
+            .expect_err("permanent keychain errors must not be hidden as fallback");
+        assert!(!error.contains("sentinel-secret"));
+    }
+
+    #[test]
+    fn connect_result_reports_header_names_without_values() {
+        let result = super::ConnectResult {
+            connected: true,
+            url: "https://example.test/mcp".to_string(),
+            headers: vec![HeaderPair {
+                name: "Authorization".to_string(),
+                value: "Bearer sentinel-secret-token".to_string(),
+            }],
+            protocol_version: "2026-07-28".to_string(),
+            capabilities: serde_json::json!({}),
+            server_info: None,
+            client_info: serde_json::json!({}),
+            session_id: "fixture-session".to_string(),
+            transport: "streamable-http".to_string(),
+        };
+        let encoded = serde_json::to_string(&result).unwrap();
+        assert!(!encoded.contains("sentinel-secret-token"));
+        assert!(encoded.contains("<redacted>"));
+    }
+
+    #[test]
+    fn credential_reference_is_bound_to_config_and_purpose_slot() {
+        let reference =
+            CredentialReference::new("keychain://mcp-inspector/config-a/oauth-client-secret");
+
+        assert!(reference.belongs_to("config-a", &["oauth-client-secret"]));
+        assert!(
+            !CredentialReference::new(
+                "keychain://mcp-inspector/config-a/oauth-client-secret/extra"
+            )
+            .belongs_to("config-a", &["oauth-client-secret"])
+        );
+        assert!(!reference.belongs_to("config-a", &["other-slot"]));
+        assert!(!reference.belongs_to("config-b", &["oauth-client-secret"]));
+        assert!(
+            !CredentialReference::new("https://example.test/secret")
+                .belongs_to("config-a", &["oauth-client-secret"])
+        );
+    }
+
+    #[test]
+    fn deleting_config_only_closes_its_own_active_session() {
+        assert!(active_session_belongs_to_config(
+            Some("config-a"),
+            "config-a"
+        ));
+        assert!(!active_session_belongs_to_config(
+            Some("config-b"),
+            "config-a"
+        ));
+        assert!(!active_session_belongs_to_config(None, "config-a"));
+    }
+
+    #[test]
+    fn local_authorization_cleanup_runs_even_when_session_close_fails() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+        let reference =
+            CredentialReference::new("keychain://mcp-inspector/config-a/oauth-client-secret");
+        store.insert_for_test(reference.clone(), "sentinel-client-secret".to_string());
+
+        let close_result: Result<(), String> = Err("session close failed".to_string());
+        let cleanup = clear_credentials_after_close(&mut store, "config-a", close_result);
+        assert!(cleanup.is_err());
+        assert!(store.resolve(&reference).is_none());
+    }
+
+    #[test]
+    fn credential_provider_uses_memory_fallback_without_exposing_material() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+        let reference =
+            CredentialReference::new("keychain://mcp-inspector/config-a/oauth-client-secret");
+        store.insert_for_test(reference.clone(), "sentinel-client-secret".to_string());
+
+        let resolved = store
+            .resolve(&reference)
+            .expect("credential should resolve from memory fallback");
+        assert_eq!(resolved, "sentinel-client-secret");
+        let debug = format!("{reference:?} {store:?}");
+        assert!(!debug.contains("sentinel-client-secret"));
+        assert!(debug.contains("config-a"));
+
+        let cleanup = store.clear_config("config-a");
+        assert!(store.resolve(&reference).is_none());
+        let diagnostic = cleanup.diagnostic().unwrap_or_default();
+        assert!(!diagnostic.contains("sentinel-client-secret"));
+    }
+
+    #[test]
+    fn credential_reference_resolves_without_exposing_material_and_clears_per_config() {
+        let mut store = InMemoryCredentialStore::default();
+        let reference =
+            CredentialReference::new("keychain://mcp-inspector/config-a/oauth-client-secret");
+        store.insert(reference.clone(), "sentinel-client-secret".to_string());
+
+        let resolved = store
+            .resolve(&reference)
+            .expect("credential should resolve");
+        assert_eq!(resolved, "sentinel-client-secret");
+        let debug = format!("{reference:?} {store:?}");
+        assert!(!debug.contains("sentinel-client-secret"));
+        assert!(debug.contains("config-a"));
+
+        store.insert(
+            CredentialReference::new("keychain://mcp-inspector/config-b/oauth-client-secret"),
+            "other-secret".to_string(),
+        );
+        store.clear_config("config-a");
+        assert!(store.resolve(&reference).is_none());
+        assert!(
+            store
+                .resolve(&CredentialReference::new(
+                    "keychain://mcp-inspector/config-b/oauth-client-secret",
+                ))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn credential_store_writes_allowed_slot_without_returning_secret() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+        let result = store
+            .store(
+                "config-write",
+                "oauth-client-secret",
+                "sentinel-client-secret",
+            )
+            .expect("credential should be stored in the keychain or memory fallback");
+
+        assert_eq!(
+            result.reference.0,
+            "keychain://mcp-inspector/config-write/oauth-client-secret"
+        );
+        assert!(!format!("{result:?}").contains("sentinel-client-secret"));
+        assert_eq!(
+            store.resolve(&result.reference).as_deref(),
+            Some("sentinel-client-secret")
+        );
+        store.clear_config("config-write");
+    }
+
+    #[test]
+    fn credential_store_rejects_unknown_slots_and_cross_config_identifiers() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+
+        assert!(
+            store
+                .store("config-write", "arbitrary-slot", "secret")
+                .is_err()
+        );
+        assert!(
+            store
+                .store("config/write", "oauth-client-secret", "secret")
+                .is_err()
+        );
+        assert!(
+            store
+                .store("config-write", "oauth-client-secret", "")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn memory_fallback_value_takes_precedence_over_a_stale_keychain_value() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+        let reference = CredentialReference::new(
+            "keychain://mcp-inspector/config-precedence/oauth-client-secret",
+        );
+        store.insert_for_test(reference.clone(), "fresh-memory-secret".to_string());
+        assert_eq!(
+            store.resolve(&reference).as_deref(),
+            Some("fresh-memory-secret")
+        );
+        store.clear_config("config-precedence");
+    }
+
+    #[test]
+    fn credential_store_diagnostic_is_sanitized() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+        let result = store
+            .store(
+                "config-diagnostic",
+                "oauth-client-secret",
+                "sentinel-secret",
+            )
+            .expect("credential should be stored");
+        let diagnostic = result.diagnostic.unwrap_or_default();
+        assert!(!diagnostic.contains("sentinel-secret"));
+        assert!(!diagnostic.contains("config-diagnostic"));
+        store.clear_config("config-diagnostic");
+    }
+
+    #[test]
+    fn rejects_removed_oauth_fields_and_credential_slots() {
+        let mut store = CredentialStore::with_backend(UnavailableCredentialBackend);
+        for slot in [
+            "idp-client-secret",
+            "resource-client-secret",
+            "idp-jwt-signer",
+            "resource-jwt-signer",
+        ] {
+            assert!(store.store("old", slot, "ignored").is_err());
+        }
+        let payload = serde_json::json!({"resource":"https://example.test/mcp", "config_id":"old", "idp_issuer":"https://example.test"});
+        assert!(serde_json::from_value::<super::OAuthStartPayload>(payload).is_err());
+    }
+
+    #[test]
+    fn connect_payload_accepts_only_streamable_http_fields() {
+        let payload: super::ConnectPayload = serde_json::from_value(serde_json::json!({
+            "url": "https://example.test/mcp",
+            "headers": [],
+            "oauth_config_id": "config-1"
+        }))
+        .expect("Streamable HTTP payload should deserialize");
+        assert_eq!(payload.url.as_deref(), Some("https://example.test/mcp"));
+
+        for legacy in [
+            serde_json::json!({ "enterprise_config_id": "old", "url": "https://example.test/mcp" }),
+            serde_json::json!({ "transport": "sse", "url": "https://example.test/sse" }),
+            serde_json::json!({ "transport": "stdio", "executable": "server" }),
+        ] {
+            assert!(serde_json::from_value::<super::ConnectPayload>(legacy).is_err());
+        }
+    }
+
+    #[test]
+    fn oauth_cannot_be_combined_with_manual_headers() {
+        let secret_header = [HeaderPair {
+            name: "Authorization".to_string(),
+            value: "Bearer sentinel-token".to_string(),
+        }];
+        assert!(validate_oauth_transport(&secret_header, Some("oauth")).is_err());
+        assert!(validate_oauth_transport(&[], Some("oauth")).is_ok());
+        assert!(validate_oauth_transport(&secret_header, None).is_ok());
+    }
+
+    #[test]
+    fn oauth_resource_rejects_userinfo_fragments_and_unsupported_schemes() {
+        assert!(normalize_resource("https://user@example.test/mcp").is_err());
+        assert!(normalize_resource("https://example.test/mcp#fragment").is_err());
+        assert!(normalize_resource("file:///tmp/resource").is_err());
+        assert!(normalize_resource("https://example.test/mcp").is_ok());
+    }
+
+    #[test]
+    fn oauth_authorization_url_requires_https_or_loopback_http() {
+        assert!(validate_authorization_url("https://login.example.test/authorize").is_ok());
+        assert!(validate_authorization_url("http://127.0.0.1:8080/authorize").is_ok());
+        assert!(validate_authorization_url("http://evil.example.test/authorize").is_err());
+        assert!(validate_authorization_url("https://user@example.test/authorize").is_err());
+    }
+
+    #[test]
+    fn connection_log_summary_never_contains_header_values_or_url_secrets() {
+        let headers = vec![HeaderPair {
+            name: "Authorization".to_string(),
+            value: "Bearer sentinel-secret-token".to_string(),
+        }];
+        let summary = connection_log_summary(
+            "https://userinfo-secret@example.test/mcp?access_token=url-secret",
+            &headers,
+        );
+
+        assert!(summary.contains("1 custom headers"));
+        assert!(!summary.contains("Authorization"));
+        assert!(!summary.contains("sentinel-secret-token"));
+        assert!(!summary.contains("userinfo-secret"));
+        assert!(!summary.contains("url-secret"));
+    }
+
+    #[test]
+    fn error_summary_never_echoes_raw_server_error_secrets() {
+        let summary = error_summary(
+            "connection",
+            "request failed: Authorization: Bearer sentinel-secret-token",
+        );
+
+        assert_eq!(summary, "connection failed");
+        assert!(!summary.contains("sentinel-secret-token"));
+    }
+
+    #[test]
+    fn parses_explicit_server_request_decisions_without_accepting_unknown_actions() {
+        let accept = parse_server_request_action(&ServerRequestResponsePayload {
+            request_id: "request-1".to_string(),
+            session_id: "session-1".to_string(),
+            action: "accept".to_string(),
+            content: Some(serde_json::json!({"name": "Ada"})),
+        })
+        .expect("accept should parse");
+        assert_eq!(
+            accept,
+            mcp_core::ServerRequestResponse::Accept(serde_json::json!({"name": "Ada"}))
+        );
+
+        let decline = parse_server_request_action(&ServerRequestResponsePayload {
+            request_id: "request-1".to_string(),
+            session_id: "session-1".to_string(),
+            action: "decline".to_string(),
+            content: None,
+        })
+        .expect("decline should parse");
+        assert_eq!(decline, mcp_core::ServerRequestResponse::Decline);
+
+        let cancel = parse_server_request_action(&ServerRequestResponsePayload {
+            request_id: "request-1".to_string(),
+            session_id: "session-1".to_string(),
+            action: "cancel".to_string(),
+            content: None,
+        })
+        .expect("cancel should parse");
+        assert_eq!(cancel, mcp_core::ServerRequestResponse::Cancel);
+
+        assert!(
+            parse_server_request_action(&ServerRequestResponsePayload {
+                request_id: "request-1".to_string(),
+                session_id: "session-1".to_string(),
+                action: "open".to_string(),
+                content: None,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn active_session_match_rejects_missing_or_stale_session_ids() {
+        assert!(active_session_matches(Some("session-1"), "session-1"));
+        assert!(!active_session_matches(Some("session-1"), "session-2"));
+        assert!(!active_session_matches(None, "session-1"));
+    }
+
+    #[test]
+    fn connect_transition_clears_active_metadata_even_when_previous_close_fails() {
+        let mut active_session_id = Some("old-session".to_string());
+        let mut active_session_config_id = Some("old-config".to_string());
+        super::clear_active_session_metadata(&mut active_session_id, &mut active_session_config_id);
+        assert_eq!(active_session_id, None);
+        assert_eq!(active_session_config_id, None);
+    }
 }

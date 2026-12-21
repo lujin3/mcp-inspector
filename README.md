@@ -43,7 +43,45 @@
 | :--- | :--- |
 | `frontend/` | **Vue 3 + Vite** SPA 前端。负责 UI 渲染，通过 `@tauri-apps/api` 调用后端命令。 |
 | `src-tauri/` | **Tauri 2 Rust** 后端。封装 MCP 通信逻辑，桥接前端与 `rmcp` 客户端。 |
-| `Cargo.toml` | 工作区配置，仅包含 backend crate。 |
+| `Cargo.toml` | Rust workspace，包含 `mcp-core` 与 Tauri 应用 crate。 |
+
+## 传输与平台支持
+
+应用仅连接 **Streamable HTTP** MCP 服务器。Tauri 桌面与浏览器均支持该传输；浏览器直连受资源服务器 CORS 与服务器配置限制。Streamable HTTP 的 JSON 响应与 `text/event-stream` 事件流均属于同一传输协议。
+
+## OAuth 授权说明
+
+授权完全由 Streamable HTTP 的 401 响应自动触发：连接受保护服务器时，应用自动完成授权服务器发现、PKCE 事务、打开浏览器、等待回调、换票和 MCP 握手。**连接界面不提供任何 OAuth 参数输入，也没有手动授权启动按钮**；手动 Authorization 请求头与 OAuth 自动授权互斥。
+
+### 桌面 OAuth
+
+桌面授权由系统浏览器完成，回调使用本机 loopback 地址（默认 `http://127.0.0.1:6274/oauth/callback`）。客户端身份按预注册、CIMD、动态客户端注册（DCR）顺序自动取得；授权服务器需支持 Authorization Code + PKCE S256。令牌保存在系统钥匙串，系统存储不可用时仅驻留进程内存并明确提示；密钥材料不进入 Vue 状态、历史、日志或 IPC payload。桌面回调端口被占用或浏览器无法打开时，以脱敏错误类别结束并允许重试。
+
+### 浏览器 OAuth
+
+浏览器模式只支持当前页面顶层跳转、同源 `/oauth/callback` 回调和公开客户端。客户端身份按预注册公开 client ID、CIMD、DCR 顺序自动取得。浏览器事务只保存在当前标签页的 `sessionStorage`，访问令牌仅驻留内存；资源服务器和授权服务器必须允许当前页面所需的 CORS 请求——CORS 被拒绝时连接以脱敏的发现失败类别结束，这是浏览器环境的实际限制而非缺陷。浏览器不接受 client secret 或手动 Authorization header 叠加 OAuth。
+
+### 失败诊断
+
+自动流程任一阶段失败（无有效 401 挑战、发现元数据不安全或不可达、注册不可用、回调超时/state 不符、换票失败、MCP 握手失败）都会以**授权阶段 + 脱敏错误类别**显示，不伪报已连接；授权成功但握手失败时业务面板保持关闭并允许重试。所有错误都不包含授权码、令牌、密钥、verifier 或挑战原文。
+
+切换配置或资源会关闭旧会话并重新授权。清除授权会先删除本地状态并报告远端撤销为成功、失败或不支持；远端撤销失败也不会保留本地令牌。企业托管 OAuth（IdP、ID-JAG、私钥断言）不属于本应用范围，相关旧配置在迁移时清理并忽略。
+
+#### 授权操作与验证清单
+
+1. **Streamable HTTP**：连接配置填写服务器 URL，可选添加普通请求头。浏览器模式受 CORS 策略限制；协议内部的 JSON 与事件流响应均由同一 Streamable HTTP 客户端处理。
+2. **OAuth**：服务器返回 401 时按 OAuth 2.1 自动发现授权服务器（含租户路径与 challenge `resource_metadata` 提示）、准备 PKCE、打开浏览器并等待回调；换票成功后自动完成 MCP 握手。OAuth 与手动请求头不能同时使用。
+3. **清除与重试**：删除配置会清理其本地授权。远端撤销状态会显示为成功、失败或不支持；撤销失败也不会保留本地令牌。
+
+本机验证范围：自动化测试与构建用于检查代码路径；真实授权服务器、浏览器跨域策略和桌面系统浏览器回调需要在实际环境中单独验证。可用以下命令复现本地自动化验证：
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo test -p mcp-core
+npm run typecheck --prefix frontend
+npm test --prefix frontend -- --run
+npm run build --prefix frontend
+```
 
 ## 🚀 快速上手
 

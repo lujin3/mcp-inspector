@@ -1,204 +1,166 @@
 <template>
   <div class="prompt-panel">
-    <!-- Empty State -->
     <div v-if="prompts.length === 0" class="empty-state">
-      <div class="empty-icon">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-        </svg>
-      </div>
+      <div class="empty-icon"><span>✦</span></div>
       <h3>暂无 Prompts</h3>
       <p>连接 MCP 服务器后，Prompts 列表将显示在这里</p>
     </div>
 
-    <!-- Prompt List -->
     <div v-else class="prompt-list">
-      <article 
-        v-for="prompt in prompts" 
-        :key="prompt.name" 
-        class="prompt-card"
-      >
+      <article v-for="prompt in prompts" :key="prompt.name" class="prompt-card">
         <div class="prompt-header">
-          <div class="prompt-icon">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-            </svg>
+          <div class="prompt-icon">✦</div>
+          <div>
+            <h3>{{ prompt.title || prompt.name }}</h3>
+            <code v-if="prompt.title">{{ prompt.name }}</code>
           </div>
-          <h3>{{ prompt.name }}</h3>
         </div>
-        
-        <p v-if="prompt.description" class="prompt-desc">
-          {{ prompt.description }}
-        </p>
+        <p v-if="prompt.description" class="prompt-desc">{{ prompt.description }}</p>
 
         <div v-if="prompt.arguments?.length" class="prompt-args">
-          <span class="args-label">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-              <line x1="3" y1="9" x2="21" y2="9"/>
-              <line x1="9" y1="21" x2="9" y2="9"/>
-            </svg>
-            参数
-          </span>
-          <div class="args-list">
-            <span 
-              v-for="arg in prompt.arguments" 
-              :key="arg.name" 
-              class="arg-badge"
-              :class="{ required: arg.required }"
-            >
-              {{ arg.name }}
-              <span v-if="arg.required" class="required-dot"></span>
-            </span>
+          <div v-for="argument in prompt.arguments" :key="argument.name" class="argument-field">
+            <label :for="`${prompt.name}-${argument.name}`">
+              {{ argument.title || argument.name }}
+              <span v-if="argument.required" class="required">必填</span>
+            </label>
+            <p v-if="argument.description" class="argument-description">{{ argument.description }}</p>
+            <div class="argument-controls">
+              <input
+                :id="`${prompt.name}-${argument.name}`"
+                v-model="values[prompt.name][argument.name]"
+                :aria-label="argument.name"
+                @input="clearError(prompt.name)"
+              />
+              <button class="complete-argument" type="button" @click="complete(prompt, argument.name)">补全</button>
+            </div>
+            <div v-if="completionKey === `${prompt.name}:${argument.name}` && completions.length" class="completion-list">
+              <button v-for="value in completions" :key="value" class="completion-option" type="button" @click="selectCompletion(prompt.name, argument.name, value)">{{ value }}</button>
+            </div>
           </div>
         </div>
+        <p v-if="errors[prompt.name]" role="alert" class="error">{{ errors[prompt.name] }}</p>
+        <div class="prompt-actions">
+          <button class="submit-prompt" type="button" :disabled="busyPrompt === prompt.name" @click="submit(prompt)">{{ busyPrompt === prompt.name ? '获取中…' : '获取提示词' }}</button>
+        </div>
+
+        <section v-if="results[prompt.name]" class="prompt-result" aria-live="polite">
+          <h4>消息预览</h4>
+          <p v-if="results[prompt.name]?.description" class="prompt-desc">{{ results[prompt.name]?.description }}</p>
+          <article v-for="(message, index) in results[prompt.name]?.messages ?? []" :key="`${prompt.name}-message-${index}`" class="prompt-message">
+            <strong>{{ message.role }}</strong>
+            <pre>{{ displayContent(message.content) }}</pre>
+          </article>
+        </section>
       </article>
+      <button v-if="nextCursor" class="load-more-prompts" type="button" :disabled="loadingMore" @click="$emit('load-more')">{{ loadingMore ? '加载中…' : '加载下一页' }}</button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import type { Prompt } from '@/types';
-defineProps<{ prompts: Prompt[] }>();
+import { reactive, ref, watch } from 'vue';
+import type { McpApiService } from '@/api/mcpApi';
+import type { HeaderPair, Prompt, PromptResult } from '@/types';
+
+const props = defineProps<{
+  prompts: Prompt[];
+  api: Pick<McpApiService, 'getPrompt' | 'completePromptArgument'>;
+  url: string;
+  headers: HeaderPair[];
+  nextCursor?: string | null;
+  loadingMore?: boolean;
+}>();
+defineEmits<{ 'load-more': [] }>();
+
+const values = reactive<Record<string, Record<string, string>>>({});
+const errors = reactive<Record<string, string>>({});
+const results = reactive<Record<string, PromptResult | undefined>>({});
+const busyPrompt = ref<string | null>(null);
+const completions = ref<string[]>([]);
+const completionKey = ref<string | null>(null);
+
+watch(() => props.prompts, (next) => {
+  for (const prompt of next) values[prompt.name] ??= {};
+}, { immediate: true });
+
+function clearError(name: string) {
+  delete errors[name];
+}
+
+function requiredMissing(prompt: Prompt): string | undefined {
+  const missing = (prompt.arguments ?? []).filter((argument) => argument.required && !values[prompt.name]?.[argument.name]?.trim());
+  return missing.length ? `请填写必填参数：${missing.map((argument) => argument.title || argument.name).join('、')}` : undefined;
+}
+
+async function submit(prompt: Prompt) {
+  const missing = requiredMissing(prompt);
+  if (missing) {
+    errors[prompt.name] = missing;
+    return;
+  }
+  busyPrompt.value = prompt.name;
+  errors[prompt.name] = '';
+  try {
+    results[prompt.name] = await props.api.getPrompt(props.url, props.headers, prompt.name, { ...(values[prompt.name] ?? {}) });
+  } catch {
+    errors[prompt.name] = '无法获取提示词，请检查参数或服务器状态。';
+  } finally {
+    if (busyPrompt.value === prompt.name) busyPrompt.value = null;
+  }
+}
+
+async function complete(prompt: Prompt, argumentName: string) {
+  completionKey.value = `${prompt.name}:${argumentName}`;
+  completions.value = [];
+  try {
+    const result = await props.api.completePromptArgument(props.url, props.headers, prompt.name, argumentName, values[prompt.name]?.[argumentName] ?? '', { arguments: { ...values[prompt.name] } });
+    completions.value = result.values;
+  } catch {
+    errors[prompt.name] = '服务器不提供此参数的补全。';
+  }
+}
+
+function selectCompletion(promptName: string, argumentName: string, value: string) {
+  values[promptName][argumentName] = value;
+  completions.value = [];
+  completionKey.value = null;
+  clearError(promptName);
+}
+
+function displayContent(content: unknown): string {
+  if (content && typeof content === 'object' && 'text' in content && typeof (content as { text?: unknown }).text === 'string') return (content as { text: string }).text;
+  try { return JSON.stringify(content, null, 2); } catch { return String(content); }
+}
 </script>
 
 <style scoped>
-.prompt-panel {
-  display: flex;
-  flex-direction: column;
-}
-
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 24px;
-  text-align: center;
-  color: var(--text-muted);
-}
-
-.empty-icon {
-  width: 80px;
-  height: 80px;
-  background: var(--success-bg);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 16px;
-  color: var(--success);
-}
-
-.empty-state h3 {
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
-}
-
-.empty-state p {
-  font-size: 0.9rem;
-  color: var(--text-muted);
-}
-
-.prompt-list {
-  display: grid;
-  gap: 12px;
-}
-
-.prompt-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 16px;
-  transition: all var(--transition-normal);
-}
-
-.prompt-card:hover {
-  border-color: rgba(16, 185, 129, 0.3);
-  box-shadow: 0 0 24px rgba(16, 185, 129, 0.1);
-}
-
-.prompt-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.prompt-icon {
-  width: 36px;
-  height: 36px;
-  background: linear-gradient(135deg, #059669, #10b981);
-  border-radius: var(--radius-sm);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: white;
-  flex-shrink: 0;
-}
-
-.prompt-header h3 {
-  font-size: 0.95rem;
-  font-weight: 600;
-  margin: 0;
-  color: var(--text-primary);
-}
-
-.prompt-desc {
-  font-size: 0.85rem;
-  color: var(--text-muted);
-  margin: 0 0 12px;
-  line-height: 1.5;
-}
-
-.prompt-args {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.args-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--text-dim);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.args-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.arg-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.75rem;
-  padding: 4px 10px;
-  background: var(--badge-bg);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-full);
-  color: var(--text-secondary);
-  font-family: 'JetBrains Mono', monospace;
-}
-
-.arg-badge.required {
-  background: var(--success-bg);
-  border-color: rgba(16, 185, 129, 0.3);
-  color: var(--success);
-}
-
-.required-dot {
-  width: 4px;
-  height: 4px;
-  background: var(--success);
-  border-radius: 50%;
-}
+.prompt-panel { display: flex; flex-direction: column; }
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px; text-align: center; color: var(--text-muted); }
+.empty-icon { width: 80px; height: 80px; background: var(--success-bg); border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-bottom: 16px; color: var(--success); font-size: 2rem; }
+.empty-state h3 { font-size: 1.1rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; }
+.empty-state p, .prompt-desc, .argument-description { color: var(--text-muted); line-height: 1.5; }
+.prompt-list { display: grid; gap: 12px; }
+.prompt-card { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 16px; }
+.prompt-header, .argument-controls, .prompt-actions { display: flex; align-items: center; gap: 10px; }
+.prompt-header { margin-bottom: 10px; }
+.prompt-icon { width: 36px; height: 36px; background: linear-gradient(135deg, #059669, #10b981); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; color: white; }
+.prompt-header h3 { margin: 0; color: var(--text-primary); }
+.prompt-header code { color: var(--text-muted); font-size: .75rem; }
+.prompt-args { display: grid; gap: 12px; margin-top: 14px; }
+.argument-field { display: grid; gap: 5px; }
+.argument-field label { color: var(--text-secondary); font-size: .85rem; }
+.argument-field input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--input-bg); color: var(--text-primary); }
+.required { color: var(--error-color, #dc2626); font-size: .75rem; margin-left: 5px; }
+.argument-description { font-size: .78rem; margin: 0; }
+.argument-controls button, .prompt-actions button, .completion-option, .load-more-prompts { border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 7px 10px; background: var(--input-bg); color: var(--text-primary); cursor: pointer; }
+.completion-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.completion-option { color: var(--accent-color); }
+.prompt-actions { margin-top: 14px; }
+.error { color: var(--error-color, #dc2626); }
+.prompt-result { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.prompt-result h4 { margin: 0 0 10px; }
+.prompt-message { display: grid; gap: 5px; margin-top: 10px; }
+.prompt-message strong { color: var(--accent-color); text-transform: capitalize; }
+.prompt-message pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 10px; background: var(--input-bg); border-radius: var(--radius-sm); color: var(--text-secondary); }
+button:disabled { opacity: .55; cursor: not-allowed; }
 </style>
