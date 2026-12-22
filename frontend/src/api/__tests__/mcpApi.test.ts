@@ -300,6 +300,22 @@ describe('McpApiService', () => {
     });
   });
 
+  it.each([
+    ['OAuth authorization is no longer valid', true],
+    ['OAuth-authenticated MCP handshake failed: OAuth-authenticated protocol negotiation failed: HTTP 401 Unauthorized', true],
+    ['OAuth-authenticated MCP handshake failed: invalid_grant', true],
+    ['OAuth-authenticated MCP handshake failed: HTTP 403 Forbidden', false],
+    ['OAuth-authenticated MCP handshake failed: network timeout', false],
+  ])('classifies a restored grant rejection: %s', async (message, shouldAuthorize) => {
+    const invoke = vi.fn(async () => { throw new Error(message); });
+    const handler = vi.fn();
+    const api = new McpApiService({ isTauri: () => true, invoke });
+    api.setAuthorizationRequiredHandler(handler);
+    await expect(api.connect('https://resource.example/mcp', [], { oauth_config_id: 'cfg' })).rejects.toThrow();
+    expect(handler).toHaveBeenCalledTimes(shouldAuthorize ? 1 : 0);
+    if (shouldAuthorize) expect(handler).toHaveBeenCalledWith({config_id:'cfg', resource:'https://resource.example/mcp', challenge:null});
+  });
+
   it('does not auto-start desktop OAuth when the caller supplied an Authorization header', async () => {
     const invoke = vi.fn(async () => { throw new Error('authorization required'); });
     const onAuthorizationRequired = vi.fn(async () => undefined);

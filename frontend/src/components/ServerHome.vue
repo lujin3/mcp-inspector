@@ -2,51 +2,76 @@
   <section class="server-home" aria-labelledby="server-home-title">
     <header class="home-heading">
       <div>
-        <h2 id="server-home-title">MCP Servers</h2>
-        <p>选择服务器进行连接和调试，或维护已保存的配置。</p>
+        <p class="eyebrow">连接管理</p>
+        <h2 id="server-home-title">服务器</h2>
+        <p class="home-lede">选择一个目标，查看连接状态，然后继续调试。</p>
       </div>
-      <button type="button" class="primary" @click="openCreate">＋ 添加 Server</button>
+      <div class="heading-actions">
+        <button type="button" class="btn primary" @click="openCreate">＋ 添加服务器</button>
+      </div>
     </header>
+    <slot />
     <div class="home-tools">
-      <label for="server-search">搜索服务器</label>
-      <input id="server-search" v-model="query" type="search" placeholder="名称或地址" />
-      <span>{{ filtered.length }} / {{ configs.length }}</span>
+      <label class="search-wrap" for="server-search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <input id="server-search" v-model="query" type="search" placeholder="按名称或地址搜索" />
+      </label>
+      <span class="home-count">{{ filtered.length }} / {{ configs.length }} 个配置</span>
     </div>
     <p v-if="actionError" role="alert" class="home-error">{{ actionError }}</p>
     <div v-if="configs.length === 0" class="home-empty">
+      <div class="empty-mark" aria-hidden="true">⌕</div>
       <h3>还没有服务器</h3><p>添加一个 Streamable HTTP MCP Server 开始调试。</p>
-      <button type="button" class="primary" @click="openCreate">添加第一台服务器</button>
+      <button type="button" class="btn primary" @click="openCreate">添加第一台服务器</button>
     </div>
     <div v-else-if="filtered.length === 0" class="home-empty">
-      <h3>没有匹配的服务器</h3><button type="button" @click="query = ''">清空搜索</button>
+      <h3>没有匹配的服务器</h3><button type="button" class="btn" @click="query = ''">清空搜索</button>
     </div>
     <div v-else class="server-grid">
-      <article v-for="config in filtered" :key="config.id" class="server-card" :class="{ active: activeId === config.id }">
-        <div class="card-top">
-          <h3>{{ config.name }}</h3>
-          <button type="button" class="menu-button" :aria-label="`操作 ${config.name}`" @click.stop="toggleMenu(config.id)">⋯</button>
+      <article v-for="config in filtered" :key="config.id" class="server-card" :class="{ active: statusOf(config.id) === 'connected' }">
+        <div class="card-main">
+          <div class="card-head">
+            <div class="server-name">
+              <svg class="endpoint-symbol" viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 10h5l5 6h9M6 23h5l4-5"/><circle cx="5" cy="10" r="2.5"/><circle cx="5" cy="23" r="2.5"/><rect x="24" y="13" width="5" height="6" rx="1.5"/>
+              </svg>
+              <h3>{{ config.name }}</h3>
+            </div>
+            <button v-if="statusOf(config.id) === 'error'" type="button" class="status-label error" aria-label="查看错误详情" aria-haspopup="dialog" @click.stop="details?.show(config.name, errors[config.id] || '')">
+              <span class="status-dot error" aria-hidden="true"></span>{{ connectionIssue(errors[config.id]).reason }} <span aria-hidden="true">ⓘ</span>
+            </button>
+            <span v-else class="status-label" :class="statusOf(config.id)"><span class="status-dot" :class="statusOf(config.id)" aria-hidden="true"></span>{{ statusLabel(config.id) }}</span>
+          </div>
+          <code class="card-url" :title="config.url">{{ config.url }}</code>
+          <div class="card-meta">
+            <span>Streamable HTTP</span>
+            <span>{{ headerCount(config) }} 个请求头</span>
+          </div>
+          <div class="card-status-row">
+            <span class="edit-wrap" :tabindex="protectedConfig(config.id) ? 0 : undefined"
+              :aria-label="protectedConfig(config.id) ? '编辑不可用' : undefined"
+              :aria-describedby="protectedConfig(config.id) ? 'edit-tip-' + config.id : undefined">
+              <button type="button" class="edit-button btn small" :disabled="protectedConfig(config.id)" :aria-label="`编辑 ${config.name}`" @click="openEdit(config)">编辑</button>
+              <span v-if="protectedConfig(config.id)" :id="'edit-tip-' + config.id" class="edit-tip" role="tooltip">{{ statusOf(config.id) === 'connecting' ? '连接进行中，暂不能编辑或删除' : '已连接的配置请先断开再编辑或删除' }}</span>
+            </span>
+            <div class="card-actions">
+              <button
+                type="button"
+                class="btn small card-open"
+
+                :disabled="connectingBusy || (statusOf(config.id) === 'connecting' && oauthOwner !== config.id)"
+                :aria-label="`${statusOf(config.id) === 'connected' ? '进入' : '连接'} ${config.name}`"
+                @click="$emit('open', config.id)"
+              >{{ statusOf(config.id) === 'connected' ? '打开工作区' : statusOf(config.id) === 'connecting' ? '连接中…' : statusOf(config.id) === 'error' ? '重试连接' : '连接' }}</button>
+            </div>
+          </div>
         </div>
-        <button type="button" class="card-open" :aria-label="`${statusOf(config.id) === 'connected' ? '进入' : '连接'} ${config.name}`" @click="$emit('open', config.id)">
-          <span class="card-url" :title="config.url">{{ config.url }}</span>
-          <span class="card-meta">Streamable HTTP · {{ headerCount(config) }} 个请求头</span>
-          <span class="card-status" :class="statusOf(config.id)">{{ statusLabel(config.id) }}</span>
-        </button>
-        <p v-if="errors[config.id]" role="alert" class="card-error">{{ errors[config.id] }}</p>
-        <div v-if="menuId === config.id" class="card-menu" role="group" :aria-label="`${config.name} 的操作`">
-          <button type="button" @click="showDetails = config; menuId = null">查看详情</button>
-          <button type="button" :disabled="protectedConfig(config.id)" @click="openEdit(config); menuId = null">编辑</button>
-          <button type="button" :disabled="!!query || filteredIndex(config.id) <= 0" @click="move(config, -1)">上移</button>
-          <button type="button" :disabled="!!query || filteredIndex(config.id) >= configs.length - 1" @click="move(config, 1)">下移</button>
-          <button type="button" :disabled="protectedConfig(config.id)" @click="confirmDelete = config; menuId = null">删除</button>
-          <button v-if="activeId === config.id" type="button" @click="$emit('disconnect', config.id); menuId = null">断开连接</button>
-        </div>
-        <p v-if="protectedConfig(config.id)" class="protected-note">请先取消连接或断开再编辑或删除</p>
       </article>
     </div>
-    <p v-if="query" class="filter-note">筛选期间不可排序，请清空搜索后调整顺序。</p>
     <p v-if="activeId && !query" class="active-note">返回首页会保留已连接服务器的会话和调试数据。</p>
 
-    <div v-if="form" class="modal-backdrop" @click.self="closeForm">
+    <ConnectionErrorDialog ref="details" />
+    <div v-if="form && !confirmDelete" class="modal-backdrop" @click.self="closeForm">
       <form class="modal" role="dialog" aria-modal="true" :aria-label="form.id ? '编辑服务器' : '添加服务器'" @submit.prevent="submitForm">
         <h3>{{ form.id ? '编辑服务器' : '添加服务器' }}</h3>
         <label for="form-name">名称</label>
@@ -61,25 +86,16 @@
             <button type="button" class="remove-header" :aria-label="`移除请求头 ${index + 1}`" @click="removeFormHeader(index)">移除</button>
           </div>
           <button type="button" class="add-header" @click="addFormHeader">＋ 添加请求头</button>
-          <p class="hint">请求头名称和值可自定义，并与原有连接面板一致随配置保存；Authorization 填原始令牌时发送前自动加 Bearer。</p>
         </div>
         <p v-if="formError" role="alert" class="home-error">{{ formError }}</p>
-        <div class="modal-actions"><button type="button" @click="closeForm">取消</button><button type="submit" class="primary">保存</button></div>
+        <div class="modal-actions"><button v-if="form.id" type="button" class="btn danger delete-action" @click="requestDelete">删除服务器</button><button type="button" class="btn" @click="closeForm">取消</button><button type="submit" class="btn primary">保存</button></div>
       </form>
-    </div>
-    <div v-if="showDetails" class="modal-backdrop" @click.self="showDetails = null">
-      <section class="modal" role="dialog" aria-modal="true" aria-label="服务器详情">
-        <h3>{{ showDetails.name }}</h3><p class="detail-url">{{ showDetails.url }}</p>
-        <p>传输：Streamable HTTP</p><p>状态：{{ statusLabel(showDetails.id) }}</p>
-        <p>请求头：{{ detailsHeaders(showDetails) }}</p>
-        <div class="modal-actions"><button type="button" @click="showDetails = null">关闭</button></div>
-      </section>
     </div>
     <div v-if="confirmDelete" class="modal-backdrop" @click.self="confirmDelete = null">
       <section class="modal" role="dialog" aria-modal="true" aria-label="确认删除">
         <h3>删除 {{ confirmDelete.name }}？</h3><p class="detail-url">{{ confirmDelete.url }}</p>
-        <p>此操作会清理该配置的本地授权，不影响其他服务器。</p>
-        <div class="modal-actions"><button type="button" @click="confirmDelete = null">取消</button><button type="button" class="danger" @click="removeConfirmed">{{ actionError ? '重试删除' : '确认删除' }}</button></div>
+        <p v-if="actionError" role="alert" class="home-error">{{ actionError }}</p><p>此操作会清理该配置的本地授权，不影响其他服务器。</p>
+        <div class="modal-actions"><button type="button" class="btn" @click="confirmDelete = null">取消</button><button type="button" class="btn danger" @click="removeConfirmed">{{ actionError ? '重试删除' : '确认删除' }}</button></div>
       </section>
     </div>
   </section>
@@ -87,6 +103,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import ConnectionErrorDialog from './ConnectionErrorDialog.vue';
+import { connectionIssue } from '@/utils/connectionIssue';
 import type { ConnectionConfigSummary, ConnectionStatus, HeaderPair } from '@/types';
 
 interface ConfigDraft { id?: string; name: string; url: string; headers: HeaderPair[] }
@@ -97,23 +115,23 @@ const props = withDefaults(defineProps<{
   statuses?: Record<string, ConnectionStatus>;
   errors?: Record<string, string>;
   actionError?: string;
+  oauthOwner?: string | null;
+  connectingBusy?: boolean;
   editId?: string | null;
 }>(), { activeId: null, statuses: () => ({}), errors: () => ({}), actionError: '' });
 const emit = defineEmits<{
   open: [id: string];
   save: [draft: ConfigDraft];
-  move: [id: string, targetIndex: number];
   delete: [id: string];
   disconnect: [id: string];
   editConsumed: [];
 }>();
 
 const query = ref('');
-const menuId = ref<string | null>(null);
 const form = ref<{ id?: string; name: string; url: string; headers: HeaderPair[] } | null>(null);
 const formError = ref('');
 const actionError = computed(() => props.actionError);
-const showDetails = ref<ConnectionConfigSummary | null>(null);
+
 const confirmDelete = ref<ConnectionConfigSummary | null>(null);
 const activeId = computed(() => props.activeId ?? null);
 const filtered = computed(() => {
@@ -121,18 +139,14 @@ const filtered = computed(() => {
   return needle ? props.configs.filter((item) => `${item.name} ${item.url}`.toLowerCase().includes(needle)) : props.configs;
 });
 const errors = computed(() => props.errors ?? {});
+const details = ref<InstanceType<typeof ConnectionErrorDialog> | null>(null);
 const statusOf = (id: string): ConnectionStatus => props.statuses?.[id] ?? 'disconnected';
 const statusLabel = (id: string) => ({ disconnected: '未连接', connecting: '连接中', connected: '已连接', error: '连接失败' })[statusOf(id)];
 const configuredHeaders = (config: ConnectionConfigSummary): HeaderPair[] => config.headers?.length
   ? config.headers.map((item) => ({ ...item }))
   : (config.headerNames ?? []).map((name) => ({ name, value: '' }));
 const headerCount = (config: ConnectionConfigSummary) => configuredHeaders(config).length;
-const detailsHeaders = (config: ConnectionConfigSummary) => {
-  const headers = configuredHeaders(config);
-  return headers.length ? headers.map((item) => `${item.name}: ${item.value || '（未填写值）'}`).join('、') : '无';
-};
 const protectedConfig = (id: string) => props.statuses?.[id] === 'connecting' || props.statuses?.[id] === 'connected';
-const filteredIndex = (id: string) => filtered.value.findIndex((item) => item.id === id);
 
 watch(() => props.editId, (id) => {
   if (!id) return;
@@ -141,7 +155,6 @@ watch(() => props.editId, (id) => {
   emit('editConsumed');
 }, { immediate: true });
 
-function toggleMenu(id: string) { menuId.value = menuId.value === id ? null : id; }
 function openCreate() { formError.value = ''; form.value = { name: '', url: '', headers: [{ name: 'Authorization', value: '' }] }; }
 function openEdit(config: ConnectionConfigSummary) {
   formError.value = '';
@@ -183,53 +196,103 @@ function submitForm() {
   emit('save', { ...(form.value.id ? { id: form.value.id } : {}), name, url, headers });
   closeForm();
 }
-function move(config: ConnectionConfigSummary, delta: number) {
-  if (query.value) return;
-  emit('move', config.id, props.configs.findIndex((item) => item.id === config.id) + delta);
-  menuId.value = null;
+function requestDelete() {
+  confirmDelete.value = props.configs.find(item => item.id === form.value?.id) ?? null;
 }
+watch(() => props.configs.map(item => item.id), ids => {
+  if (confirmDelete.value && !ids.includes(confirmDelete.value.id)) {
+    confirmDelete.value = null;
+    closeForm();
+  }
+});
 function removeConfirmed() {
   if (!confirmDelete.value) return;
   emit('delete', confirmDelete.value.id);
-  if (!actionError.value) confirmDelete.value = null;
+
 }
 </script>
 
 <style scoped>
-.server-home { padding: 28px 32px; color: var(--text-primary, #1f2937); max-width: 1400px; margin: 0 auto; }
-.home-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.home-heading h2 { margin: 0 0 6px; font-size: 26px; }
-.home-heading p { margin: 0; color: var(--text-secondary, #64748b); }
-button { cursor: pointer; border: 1px solid var(--border-subtle, #cbd5e1); border-radius: 8px; padding: 7px 12px; background: var(--bg-card, #fff); color: inherit; }
-button:disabled { cursor: not-allowed; opacity: .45; }
-.primary { background: #6d4aff; color: #fff; border-color: #6d4aff; }
-.danger { color: #b91c1c; }
-.home-tools { display: flex; align-items: center; gap: 10px; margin: 22px 0 16px; }
-.home-tools input { min-width: 220px; padding: 8px 10px; border: 1px solid var(--border-subtle, #cbd5e1); border-radius: 8px; background: transparent; color: inherit; }
-.home-tools span { color: var(--text-secondary, #64748b); }
-.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; }
-.server-card { position: relative; min-width: 0; border: 1px solid var(--border-subtle, #cbd5e1); border-radius: 14px; padding: 18px; background: var(--bg-card, #fff); }
-.server-card.active { border-color: #6d4aff; box-shadow: 0 0 0 2px rgba(109, 74, 255, .12); }
-.card-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
-.card-top h3 { margin: 0; overflow-wrap: anywhere; }
-.menu-button { border: 0; font-size: 20px; line-height: 1; padding: 4px 8px; }
-.card-open { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; width: 100%; border: 0; padding: 14px 0 0; text-align: left; background: transparent; }
-.card-url { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary, #64748b); }
-.card-meta { font-size: 12px; color: var(--text-secondary, #64748b); }
-.card-status { font-size: 13px; }
-.card-status.connected { color: #15803d; } .card-status.error { color: #b91c1c; } .card-status.connecting { color: #a16207; }
-.card-menu { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle, #e2e8f0); }
-.card-menu button { text-align: left; }
-.card-error, .home-error { color: #b91c1c; overflow-wrap: anywhere; }
-.protected-note, .hint, .filter-note, .active-note { font-size: 12px; color: var(--text-secondary, #64748b); }
-.home-empty { text-align: center; padding: 64px 20px; border: 1px dashed var(--border-subtle, #cbd5e1); border-radius: 14px; }
-.modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .35); display: flex; justify-content: center; align-items: center; z-index: 500; padding: 20px; }
-.modal { width: min(500px, 100%); max-height: 90vh; overflow: auto; padding: 22px; border-radius: 14px; background: var(--bg-card, #fff); display: flex; flex-direction: column; gap: 9px; }
-.modal h3 { margin: 0 0 6px; } .modal input { padding: 8px 10px; border: 1px solid var(--border-subtle, #cbd5e1); border-radius: 8px; }
+.server-home { padding: 34px 32px 60px; max-width: 1240px; margin: 0 auto; color: var(--text-primary); }
+.eyebrow { margin: 0 0 6px; color: var(--primary-color); font-size: 11px; font-weight: 800; letter-spacing: .11em; }
+.home-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+.home-heading h2 { margin: 0 0 7px; font-size: clamp(26px, 3vw, 36px); font-weight: 800; letter-spacing: -.04em; line-height: 1.08; }
+.home-lede { margin: 0; max-width: 520px; color: var(--text-secondary); font-size: 14px; }
+.home-tools { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; }
+.search-wrap { position: relative; flex: 1; max-width: 460px; }
+.search-wrap svg { position: absolute; top: 50%; left: 13px; width: 16px; height: 16px; color: var(--text-dim); transform: translateY(-50%); }
+.search-wrap input { width: 100%; min-height: 40px; padding: 9px 13px 9px 38px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--bg-card); color: var(--text-primary); }
+.home-count { color: var(--text-dim); font-size: 12px; font-family: var(--font-mono); white-space: nowrap; }
+
+.btn { cursor: pointer; border: 1px solid var(--border-subtle); border-radius: 9px; padding: 8px 14px; background: var(--bg-card); color: var(--text-primary); font-weight: 700; font-size: 13px; }
+.btn:hover { border-color: var(--border-light); background: var(--bg-card-hover); }
+.server-home .btn:disabled { cursor:not-allowed; opacity:1; background:var(--workspace-chip); color:#94a3b8; border-color:var(--border-subtle); }
+.btn.primary { border-color: var(--primary-color); color: var(--on-primary); background: var(--primary-color); }
+.btn.primary:hover { border-color: var(--primary-hover); background: var(--primary-hover); }
+.btn.small { padding: 6px 11px; font-size: 12px; }
+.btn.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, var(--border-subtle)); }
+.btn.danger:hover { background: var(--error-bg); }
+
+.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; align-items: stretch; }
+.server-card { display:flex; flex-direction:column; padding:20px; position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-card); }
+.server-card.active { border-color: var(--primary-color); box-shadow: var(--shadow-sm); }
+.server-card:hover { border-color: var(--primary-color); }
+.heading-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.edit-wrap { position:relative; z-index:1; }
+.edit-wrap[tabindex] { cursor:not-allowed; }
+.edit-wrap button:disabled { pointer-events:none; }
+.edit-tip { display:none; position:absolute; bottom:calc(100% + 6px); left:0; width:max-content; max-width:220px; padding:5px 9px; border-radius:6px; color:var(--bg-card); background:var(--text-primary); font-size:12px; }
+.edit-wrap:hover .edit-tip, .edit-wrap:focus .edit-tip { display:block; }
+.card-open { border-color:transparent; background:var(--primary-soft); color:var(--primary-color); }
+.card-open::after { content:""; position:absolute; inset:0; border-radius:14px; }
+.server-card:has(.card-open:focus-visible) { outline:2px solid var(--primary-color); outline-offset:2px; }
+.delete-action { margin-right:auto; }
+.card-main { display:flex; flex:1; flex-direction:column; }
+.card-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.server-name { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.endpoint-symbol { border-radius:7px; background:var(--primary-soft); width:32px; height:32px; padding:3px; flex:none; color:var(--primary-color); }
+.server-name h3 { margin: 0; overflow-wrap: anywhere; font-size: 18px; }
+.status-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 999px; background: var(--text-dim); }
+.status-dot.connected { background: var(--status-dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-dot) 25%, transparent); }
+.status-dot.connecting { background: var(--warning); box-shadow: 0 0 0 4px var(--warning-bg); animation: pulse 1.6s ease-in-out infinite; }
+.status-dot.error { background: var(--error); box-shadow: 0 0 0 4px var(--error-bg); }
+.card-meta { display:flex; flex-wrap:wrap; margin:10px 0 16px; gap:4px 12px; color:var(--text-muted); font-size:12px; }
+.card-url { position:relative; z-index:1; align-self:flex-start; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; color:var(--text-secondary); margin-top:8px; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+.card-status-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:auto; padding-top:12px; border-top:1px solid var(--border-subtle); }
+.status-label { flex:none; white-space:nowrap; padding:3px 9px; border:0; border-radius:var(--radius-full); background:var(--panel-bg-subtle); display:inline-flex; align-items:center; gap:9px; color:var(--text-secondary); font-size:12px; font-weight:700; }
+.status-label.connected { background:var(--success-bg); color: var(--success); }
+.status-label.connecting { color: var(--warning); }
+.status-label.error { position:relative; z-index:1; cursor:pointer; background:var(--error-bg); color:var(--error); }
+.card-actions { display: flex; gap: 7px; justify-content: flex-end; }
+.active-note { font-size: 12px; color: var(--text-dim); }
+.active-note { margin-top: 16px; }
+.home-error { margin: 0 0 14px; color: var(--error); overflow-wrap: anywhere; }
+.home-empty { text-align: center; padding: 72px 24px; border: 1px dashed var(--border-light); border-radius: 14px; }
+.empty-mark { width: 46px; height: 46px; display: grid; place-items: center; margin: 0 auto 14px; border: 1px solid color-mix(in srgb, var(--primary-color) 40%, transparent); border-radius: 12px; color: var(--primary-color); background: var(--badge-bg); font-family: var(--font-mono); font-size: 16px; }
+.home-empty h3 { margin-bottom: 6px; }
+.home-empty p { margin: 0 auto 18px; max-width: 380px; color: var(--text-secondary); font-size: 13px; }
+
+.modal-backdrop { position: fixed; inset: 0; background: rgba(15, 31, 35, .42); display: flex; justify-content: center; align-items: center; z-index: 500; padding: 20px; }
+.modal { width: min(500px, 100%); max-height: 90vh; overflow: auto; padding: 22px; border-radius: 14px; background: var(--bg-card); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 9px; }
+.modal h3 { margin: 0 0 6px; }
+.modal input { padding: 9px 11px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--input-bg); color: var(--text-primary); }
 .header-editor { display: flex; flex-direction: column; gap: 8px; }
 .form-header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto; gap: 6px; }
 .add-header, .remove-header { padding: 6px 10px; font-size: 13px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.detail-url { overflow-wrap: anywhere; color: var(--text-secondary, #64748b); }
-@media (max-width: 600px) { .server-home { padding: 18px 16px; } .home-heading { align-items: flex-start; flex-direction: column; } .home-tools { flex-wrap: wrap; } .home-tools input { min-width: 0; flex: 1; } .server-grid { grid-template-columns: 1fr; } }
+.detail-url { overflow-wrap: anywhere; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
+
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .status-dot.connecting { animation: none; } }
+@media (max-width: 640px) {
+  .server-home { padding: 22px 16px 44px; }
+  .home-heading { flex-direction: column; align-items: flex-start; gap: 14px; }
+  .home-tools { flex-direction: column; align-items: stretch; gap: 8px; }
+  .search-wrap { max-width: none; }
+  .home-count { align-self: flex-end; }
+  .server-grid { grid-template-columns: 1fr; }
+  .card-status-row { gap: 9px; }
+  .card-actions { justify-content: stretch; }
+  .card-actions .btn { flex: 1; }
+}
 </style>

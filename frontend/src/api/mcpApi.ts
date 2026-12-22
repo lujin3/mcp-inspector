@@ -96,6 +96,15 @@ function isDesktopAuthorizationSignal(message: string): boolean {
     || message === 'OAuth authorization is required for this configuration';
 }
 
+// A restored grant uses a different Rust transport and error envelope than
+// the initial unauthenticated probe. Do not classify every handshake failure
+// as an expired token (e.g. timeouts, 403, or version negotiation).
+function isRejectedDesktopGrant(message: string): boolean {
+  if (message === 'OAuth authorization is no longer valid') return true;
+  if (!message.startsWith('OAuth-authenticated MCP handshake failed:')) return false;
+  return /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+401|401\s+Unauthorized|status(?: code)?[ :=]+401|invalid_token|invalid_grant|authorization required)\b/i.test(message);
+}
+
 export interface RemoteConnectOptions {
   oauth_config_id?: string;
 }
@@ -111,6 +120,7 @@ export interface DesktopOAuthStartOptions {
 }
 
 export interface DesktopOAuthStartResult {
+  authorization_url?: string;
   transaction_id: string;
   redirect_uri: string;
   authorization_started: boolean;
@@ -131,6 +141,7 @@ export interface DesktopCredentialStoreResult {
 }
 
 export interface DesktopOAuthStatus {
+  exchanging?: boolean;
   transaction_id: string;
   state: 'waiting-for-callback' | 'authorized' | 'failed' | 'cancelled';
   error: string | null;
@@ -855,7 +866,7 @@ export class McpApiService {
         return await this.invokeFn<ConnectResult>('connect_mcp', { payload });
       } catch (error) {
         const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-        if (isDesktopAuthorizationSignal(message) && !hasAuthorizationHeader(headers)) {
+        if ((isDesktopAuthorizationSignal(message) || (configId && isRejectedDesktopGrant(message))) && !hasAuthorizationHeader(headers)) {
           // A 401 during the desktop handshake — with or without a usable
           // challenge: the caller decides how to start the automatic OAuth
           // flow (well-known discovery may still find the server), then
@@ -1582,6 +1593,21 @@ export class McpApiService {
     return await this.invokeFn<ClearAuthorizationResult>('clear_authorization', { configId });
   }
 
+  watchOAuthProgress(id: string, notify: (phase: string) => void) {
+    return listen<[string, string]>('oauth-progress', ({payload}) => {
+      if (payload[0] === id) notify(payload[1]);
+    });
+  }
+  async cancelOAuthPreparation(configId: string) {
+    await this.invokeFn('cancel_oauth_preparation', { configId });
+  }
+  async reopenOAuthPage(transactionId: string) {
+    await this.invokeFn('reopen_oauth_page', { transactionId });
+  }
+  async forgetOAuthCache(configId: string) {
+    if (this.isTauri()) await this.invokeFn('forget_oauth_cache', { configId });
+    else this.clearBrowserOAuth(configId);
+  }
   async desktopOAuthStatus(transactionId: string): Promise<DesktopOAuthStatus> {
     if (!this.isTauri()) throw new Error('OAuth authorization requires the desktop app.');
     return await this.invokeFn<DesktopOAuthStatus>('oauth_mcp_status', { transactionId });

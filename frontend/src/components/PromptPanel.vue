@@ -1,7 +1,7 @@
 <template>
   <div class="prompt-panel">
     <div v-if="prompts.length === 0" class="empty-state">
-      <div class="empty-icon"><span>✦</span></div>
+      <div class="empty-mark" aria-hidden="true">⌕</div>
       <h3>暂无 Prompts</h3>
       <p>连接 MCP 服务器后，Prompts 列表将显示在这里</p>
     </div>
@@ -9,7 +9,6 @@
     <div v-else class="prompt-list">
       <article v-for="prompt in prompts" :key="prompt.name" class="prompt-card">
         <div class="prompt-header">
-          <div class="prompt-icon">✦</div>
           <div>
             <h3>{{ prompt.title || prompt.name }}</h3>
             <code v-if="prompt.title">{{ prompt.name }}</code>
@@ -86,7 +85,6 @@ watch(() => props.prompts, (next) => {
 function clearError(name: string) {
   delete errors[name];
 }
-
 function requiredMissing(prompt: Prompt): string | undefined {
   const missing = (prompt.arguments ?? []).filter((argument) => argument.required && !values[prompt.name]?.[argument.name]?.trim());
   return missing.length ? `请填写必填参数：${missing.map((argument) => argument.title || argument.name).join('、')}` : undefined;
@@ -135,32 +133,37 @@ function displayContent(content: unknown): string {
 
 <style scoped>
 .prompt-panel { display: flex; flex-direction: column; }
-.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px; text-align: center; color: var(--text-muted); }
-.empty-icon { width: 80px; height: 80px; background: var(--success-bg); border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-bottom: 16px; color: var(--success); font-size: 2rem; }
-.empty-state h3 { font-size: 1.1rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; }
-.empty-state p, .prompt-desc, .argument-description { color: var(--text-muted); line-height: 1.5; }
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 56px 24px; text-align: center; color: var(--text-muted); }
+.empty-mark { width: 46px; height: 46px; display: grid; place-items: center; margin: 0 auto 14px; border: 1px solid color-mix(in srgb, var(--primary-color) 40%, transparent); border-radius: 12px; color: var(--primary-color); background: var(--badge-bg); font-family: var(--font-mono); font-size: 16px; }
+.empty-state h3 { font-size: 1.05rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 7px; }
+.empty-state p { font-size: 0.88rem; }
 .prompt-list { display: grid; gap: 12px; }
-.prompt-card { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 16px; }
+.prompt-card { background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 16px; transition: border-color var(--transition-fast); }
+.prompt-card:hover { border-color: var(--border-light); }
 .prompt-header, .argument-controls, .prompt-actions { display: flex; align-items: center; gap: 10px; }
-.prompt-header { margin-bottom: 10px; }
-.prompt-icon { width: 36px; height: 36px; background: linear-gradient(135deg, #059669, #10b981); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; color: white; }
-.prompt-header h3 { margin: 0; color: var(--text-primary); }
-.prompt-header code { color: var(--text-muted); font-size: .75rem; }
+.prompt-header { margin-bottom: 10px; justify-content: space-between; }
+.prompt-header h3 { margin: 0; color: var(--text-primary); font-size: 15px; }
+.prompt-header code { color: var(--text-dim); font-size: .75rem; font-family: var(--font-mono); }
 .prompt-args { display: grid; gap: 12px; margin-top: 14px; }
 .argument-field { display: grid; gap: 5px; }
-.argument-field label { color: var(--text-secondary); font-size: .85rem; }
-.argument-field input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--input-bg); color: var(--text-primary); }
-.required { color: var(--error-color, #dc2626); font-size: .75rem; margin-left: 5px; }
+.argument-field label { color: var(--text-secondary); font-size: .85rem; font-weight: 600; }
+.argument-field input { flex: 1; min-width: 0; padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--input-bg); color: var(--text-primary); }
+.argument-field input:focus { outline: none; border-color: var(--border-focus); }
+.required { color: var(--error); font-size: .75rem; margin-left: 5px; font-weight: 700; }
 .argument-description { font-size: .78rem; margin: 0; }
-.argument-controls button, .prompt-actions button, .completion-option, .load-more-prompts { border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 7px 10px; background: var(--input-bg); color: var(--text-primary); cursor: pointer; }
+.argument-controls button, .prompt-actions button, .completion-option, .load-more-prompts { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 7px 12px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 13px; font-weight: 600; }
+.argument-controls button:hover:not(:disabled), .completion-option:hover, .load-more-prompts:hover:not(:disabled) { border-color: var(--border-light); background: var(--bg-card-hover); }
 .completion-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.completion-option { color: var(--accent-color); }
+.completion-option { color: var(--primary-color); }
 .prompt-actions { margin-top: 14px; }
-.error { color: var(--error-color, #dc2626); }
+.submit-prompt { border-color: var(--primary-color) !important; color: var(--on-primary) !important; background: var(--primary-color) !important; }
+.submit-prompt:hover:not(:disabled) { background: var(--primary-hover) !important; border-color: var(--primary-hover) !important; }
+.error { color: var(--error); }
 .prompt-result { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
-.prompt-result h4 { margin: 0 0 10px; }
+.prompt-result h4 { margin: 0 0 10px; font-size: 14px; }
 .prompt-message { display: grid; gap: 5px; margin-top: 10px; }
-.prompt-message strong { color: var(--accent-color); text-transform: capitalize; }
-.prompt-message pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 10px; background: var(--input-bg); border-radius: var(--radius-sm); color: var(--text-secondary); }
-button:disabled { opacity: .55; cursor: not-allowed; }
+.prompt-message strong { color: var(--primary-color); text-transform: capitalize; }
+.prompt-message pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 10px; background: var(--input-bg); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 12px; }
+.prompt-desc, .argument-description { color: var(--text-muted); line-height: 1.5; }
+button:disabled { opacity: .48; cursor: not-allowed; }
 </style>

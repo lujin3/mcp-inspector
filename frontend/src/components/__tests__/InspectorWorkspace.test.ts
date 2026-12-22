@@ -34,55 +34,61 @@ async function mountWorkspace(overrides: Record<string, unknown> = {}, resourceA
     resources: [] as Resource[], resourceInspector: inspector,
     prompts: [{ name: 'greet', description: 'Greeting prompt' }],
     promptApi, promptsNextCursor: 'next-page', toolResults: [], callingTools: new Set<string>(),
-    logs: ['line one', 'line two'], activeTab: 'tools' as 'tools' | 'resources' | 'prompts',
+    activeTab: 'tools' as 'tools' | 'resources' | 'prompts',
     connecting: false,
     ...overrides,
   });
   await inspector.bind(state.activeUrl, headers, { subscribe: true }, 'sess-a');
   const events: Record<string, ReturnType<typeof vi.fn>> = {
     back: vi.fn(), reconnect: vi.fn(), disconnect: vi.fn(), tab: vi.fn((tab) => { state.activeTab = tab; }),
-    call: vi.fn(), loadMore: vi.fn(), clearLogs: vi.fn(),
+    call: vi.fn(), loadMore: vi.fn(),
   };
   root = document.createElement('div'); document.body.append(root);
   app = createApp({ setup: () => () => h(InspectorWorkspace, {
     ...state,
     onBack: events.back, onReconnect: events.reconnect, onDisconnect: events.disconnect, onTab: events.tab,
-    onCall: events.call, onLoadMore: events.loadMore, onClearLogs: events.clearLogs,
+    onCall: events.call, onLoadMore: events.loadMore,
   }) });
   app.mount(root); await nextTick();
   return { state, inspector, apiResource, promptApi, events };
 }
 
 describe('InspectorWorkspace', () => {
+  it('renders the workspace header hierarchy with server URL and connected badge', async () => {
+    await mountWorkspace();
+    expect(root.querySelector('.workspace-header h2')?.textContent).toBe('Alpha');
+    expect(root.textContent).toContain('https://alpha.test/mcp');
+    expect(root.querySelector('.connected-badge')?.textContent).toBe('已连接');
+    expect(root.querySelector('.connected-badge')).toBeTruthy();
+    const tabs = [...root.querySelectorAll('[role="tab"]')];
+    expect(tabs).toHaveLength(3);
+    expect(tabs[0]?.textContent).toContain('1');
+  });
+
   it('renders an empty directory as a connected workspace with active-server header actions', async () => {
     const { state, events, inspector } = await mountWorkspace({
-      serverName: 'Empty', tools: [], prompts: [], promptsNextCursor: null, logs: [],
+      serverName: 'Empty', tools: [], prompts: [], promptsNextCursor: null,
     });
     inspector.state.available = false;
     await nextTick();
     expect(root.querySelector('.workspace-header h2')?.textContent).toBe('Empty');
-    expect(root.textContent).toContain('MCP 2026-07-28 · Alpha Server');
+    expect([...root.querySelectorAll('.workspace-meta dt')].map(el => el.textContent)).toEqual(['地址', '服务端', '协议']);
+    expect([...root.querySelectorAll('.workspace-meta dd')].map(el => el.textContent)).toEqual(['https://alpha.test/mcp', 'Alpha Server', 'MCP 2026-07-28']);
     expect(root.textContent).toContain('暂无可用工具');
-    expect(root.textContent).toContain('暂无活动记录');
 
     button('重连')!.click(); expect(events.reconnect).toHaveBeenCalledOnce();
     button('断开连接')!.click(); expect(events.disconnect).toHaveBeenCalledOnce();
-    button('← 返回首页')!.click(); expect(events.back).toHaveBeenCalledOnce();
-    button('清空日志')!.click(); expect(events.clearLogs).toHaveBeenCalledOnce();
+    button('← 返回服务器')!.click(); expect(events.back).toHaveBeenCalledOnce();
   });
 
-  it('keeps tools, logs and tabs bound to the active session', async () => {
+  it('keeps tools and tabs bound to the active session', async () => {
     const { events, state } = await mountWorkspace({
-      toolResults: [{ id: '1', toolName: 'echo', status: 'success', message: '调用成功', content: [{ type: 'text', text: 'previous result' }], timestamp: 'now' }],
+      toolResults: [{ id: '1', toolName: 'echo', status: 'success', message: '调用成功', payload: JSON.stringify({ content: [{ type: 'text', text: 'previous result' }] }, null, 2), timestamp: 'now' }],
     });
     root.querySelector<HTMLElement>('.tool-header')!.click(); await nextTick();
     button('执行工具')!.click(); await nextTick();
     expect(events.call).toHaveBeenCalledWith({ name: 'echo', args: undefined });
     expect(root.textContent).toContain('previous result');
-    expect(root.textContent).toContain('line one'); expect(root.textContent).toContain('line two');
-    expect(root.querySelector('.log-heading h3')?.textContent).toBe('活动日志');
-    expect(root.querySelectorAll('.log-panel details')).toHaveLength(0);
-    expect(root.querySelectorAll('.log-panel .log-entry')).toHaveLength(2);
 
     button('Tools')!.click(); button('Resources')!.click(); await nextTick();
     expect(state.activeTab).toBe('resources');

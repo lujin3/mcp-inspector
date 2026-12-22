@@ -46,6 +46,21 @@ describe('named connection configs', () => {
     expect(storage.getItem('mcp-connection-history')).toBeNull();
   });
 
+  it('preserves the saved array order and appends new profiles across reloads', () => {
+    const storage = memoryStorage();
+    storage.setItem('mcp-connection-configs', JSON.stringify([
+      { id: 'z', name: 'Zulu', url: 'https://z.test', timestamp: 1 },
+      { id: 'a', name: 'Alpha', url: 'https://a.test', timestamp: 9 },
+    ]));
+    const session = createConnectionSession({ storage });
+    session.loadHistory();
+    const added = session.saveConfig('Beta', 'https://b.test', []);
+    expect(session.connectionConfigs.value.map(({ id }) => id)).toEqual(['z', 'a', added.id]);
+    const reopened = createConnectionSession({ storage });
+    reopened.loadHistory();
+    expect(reopened.connectionConfigs.value.map(({ id }) => id)).toEqual(['z', 'a', added.id]);
+  });
+
   it('sanitizes credentials from URLs before saving new and edited configs', () => {
     const session = createConnectionSession({ storage: memoryStorage(), now: () => 1 });
     const config = session.saveConfig(
@@ -105,7 +120,7 @@ describe('named connection configs', () => {
     expect(restarted.connectionConfigs.value.find((item) => item.id === first.id)?.headers).toEqual([{ name: 'Authorization', value: 'top-secret' }]);
   });
 
-  it('protects the active and connecting profile and deletes by identity after reorder', async () => {
+  it('protects the active and connecting profile and deletes by identity', async () => {
     let finish!: () => void;
     const service = api();
     service.clearAuthorization.mockImplementation(() => new Promise((resolve) => { finish = () => resolve({ config_id: 'x', local_cleared: true, remote_revoked: false, remote_revoke_status: 'unsupported' }); }));
@@ -119,13 +134,12 @@ describe('named connection configs', () => {
     expect(session.connectionConfigs.value.find((x) => x.id === a.id)?.url).toBe(a.url);
     await session.disconnect();
     const deleting = session.deleteConfig(b.id);
-    session.moveConfig(c.id, 0);
     finish();
     await deleting;
-    expect(session.connectionConfigs.value.map((x) => x.id)).toEqual([c.id, a.id]);
+    expect(session.connectionConfigs.value.map((x) => x.id)).toEqual([a.id, c.id]);
   });
 
-  it('keeps two configurations independent through edit, delete, and reorder', async () => {
+  it('keeps two configurations independent through edit and delete', async () => {
     const storage = memoryStorage();
     const session = createConnectionSession({ api: api(), storage, now: () => 10 });
 
@@ -139,7 +153,6 @@ describe('named connection configs', () => {
     session.editConfig(first.id, 'Local', 'http://localhost:9000/mcp', [
       { name: 'Authorization', value: 'new-local-token' },
     ]);
-    session.moveConfig(second.id, 0);
     await session.deleteConfig(first.id);
 
     expect(session.connectionConfigs.value).toHaveLength(1);

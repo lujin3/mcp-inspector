@@ -19,6 +19,8 @@ export function createBrowserOAuthFlow(api: BrowserOAuthApi, options: BrowserOAu
   const state = ref<BrowserOAuthState>('idle');
   const transactionId = ref<string | null>(null);
   const error = ref<string | null>(null);
+  const launchUrl = ref('');
+  const exchanging = ref(false);
   let generation = 0;
   let bound: BrowserOAuthBinding | null = null;
   const navigate = options.navigate ?? ((url: string) => globalThis.location.assign(url));
@@ -26,6 +28,7 @@ export function createBrowserOAuthFlow(api: BrowserOAuthApi, options: BrowserOAu
   async function start(payload: BrowserOAuthOptions): Promise<void> {
     generation++;
     const current = generation;
+    launchUrl.value = ''; exchanging.value = false;
     state.value = 'starting';
     error.value = null;
     bound = { config_id: payload.config_id, resource: payload.resource };
@@ -34,6 +37,7 @@ export function createBrowserOAuthFlow(api: BrowserOAuthApi, options: BrowserOAu
       if (generation !== current) return;
       transactionId.value = started.transaction_id;
       state.value = 'waiting-for-callback';
+      launchUrl.value = started.authorization_url;
       navigate(started.authorization_url);
     } catch {
       if (generation !== current) return;
@@ -63,6 +67,7 @@ export function createBrowserOAuthFlow(api: BrowserOAuthApi, options: BrowserOAu
       throw new Error(SAFE_CALLBACK_ERROR);
     }
     try {
+      exchanging.value = true; launchUrl.value = '';
       const outcome = await handleBrowserOAuthCallback(api, location, history, storage, bound.config_id);
       if (outcome === 'not-callback') return outcome;
       if (generation !== current) return 'completed';
@@ -72,11 +77,7 @@ export function createBrowserOAuthFlow(api: BrowserOAuthApi, options: BrowserOAu
       } catch (err) {
         if (generation === current) {
           state.value = 'failed';
-          // Product decision (2026-12-18): surface the same raw connection
-          // error the log shows instead of a fixed sentence.
-          error.value = err instanceof Error
-            ? err.message
-            : typeof err === 'string' ? err : 'OAuth 已授权，但 MCP 握手连接失败；可重试连接。';
+              error.value = 'OAuth 已授权，但 MCP 握手连接失败；可重试连接。';
         }
         throw new Error('OAuth callback could not be completed; please restart authorization.');
       }
@@ -100,6 +101,7 @@ export function createBrowserOAuthFlow(api: BrowserOAuthApi, options: BrowserOAu
 
   function cancel(): void {
     generation++;
+    launchUrl.value = ''; exchanging.value = false;
     api.cancelBrowserOAuth();
     transactionId.value = null;
     bound = null;
@@ -107,5 +109,5 @@ export function createBrowserOAuthFlow(api: BrowserOAuthApi, options: BrowserOAu
     error.value = null;
   }
 
-  return { state, transactionId, error, start, resume, completeCallback, cancel };
+  return { launchUrl, exchanging, state, transactionId, error, start, resume, completeCallback, cancel };
 }

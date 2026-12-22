@@ -58,7 +58,7 @@ describe('single active connection switching', () => {
     expect(session.connectionStatus.value).toBe('error');
     expect(session.tools.value).toEqual([]);
     expect(session.lastConnectSummary.value).toBe('');
-    expect(session.logs.value.join('\n')).not.toContain('private response data');
+    expect(session.lastConnectionError.value ?? '').not.toContain('private response data');
   });
 
   it('ignores late connect and catalog results from an earlier selection', async () => {
@@ -102,7 +102,6 @@ describe('single active connection switching', () => {
     await call;
 
     expect(session.toolResults.value).toEqual([]);
-    expect(session.logs.value).toEqual([]);
     expect(session.callingTools.value.size).toBe(0);
   });
   it('closes the old session before issuing the new connect request', async () => {

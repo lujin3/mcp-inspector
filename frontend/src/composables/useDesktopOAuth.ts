@@ -10,7 +10,7 @@ export type DesktopOAuthBinding = Pick<DesktopOAuthStartOptions, 'config_id' | '
 export type DesktopOAuthApi = Pick<
   McpApiService,
   'authorizeDesktop' | 'desktopOAuthStatus' | 'cancelDesktopOAuth'
->;
+> & Partial<Pick<McpApiService, 'cancelOAuthPreparation' | 'watchOAuthProgress'>>;
 
 export type DesktopOAuthState = 'idle' | 'starting' | 'waiting-for-callback' | 'authorized' | 'failed';
 
@@ -53,6 +53,9 @@ export function createDesktopOAuthFlow(
   const transactionId = ref<string | null>(null);
   const redirectUri = ref<string | null>(null);
   const error = ref<string | null>(null);
+  const launchUrl = ref('');
+  const exchanging = ref(false);
+  let preparingId: string | null = null;
   let generation = 0;
   let controller: AbortController | null = null;
   let startPromise: Promise<void> | null = null;
@@ -62,8 +65,12 @@ export function createDesktopOAuthFlow(
     const currentGeneration = ++generation;
     const currentController = new AbortController();
     controller = currentController;
+    launchUrl.value = ''; exchanging.value = false; transactionId.value = null;
     state.value = 'starting';
     error.value = null;
+    preparingId = payload.config_id;
+    let unsubscribe: (() => void) | undefined;
+    let wake: (() => void) | undefined;
     const operation = (async () => {
     try {
       const started = await api.authorizeDesktop(payload);
@@ -71,37 +78,42 @@ export function createDesktopOAuthFlow(
         await api.cancelDesktopOAuth(started.transaction_id).catch(() => undefined);
         return;
       }
+      preparingId = null;
       transactionId.value = started.transaction_id;
       redirectUri.value = started.redirect_uri;
+      launchUrl.value = started.authorization_url ?? '';
       if (!started.authorization_started) throw new Error('authorization did not start');
       state.value = 'waiting-for-callback';
+      unsubscribe = await api.watchOAuthProgress?.(started.transaction_id, phase => {
+        if (currentGeneration !== generation) return;
+        if (phase === 'exchanging') { exchanging.value = true; launchUrl.value = ''; }
+        wake?.();
+      }).catch(() => undefined);
 
       while (!currentController.signal.aborted && currentGeneration === generation) {
         const status: DesktopOAuthStatus = await api.desktopOAuthStatus(started.transaction_id);
         if (currentGeneration !== generation || currentController.signal.aborted) return;
+        exchanging.value ||= Boolean(status.exchanging);
+        if (exchanging.value || status.state !== 'waiting-for-callback') launchUrl.value = '';
         if (status.state === 'authorized') {
           state.value = 'authorized';
           try {
             await onAuthorized?.({ config_id: payload.config_id, resource: payload.resource });
-          } catch (err) {
-            // Product decision (2026-12-18): the post-authorization MCP
-            // connection error is surfaced verbatim (the same text the
-            // connection log shows) instead of a fixed sentence, so gateway
-            // rejections are diagnosable from the OAuth panel too.
+          } catch {
             if (currentGeneration === generation && !currentController.signal.aborted) {
-              error.value = err instanceof Error
-                ? err.message
-                : typeof err === 'string' ? err : SAFE_CONNECT_ERROR;
+              error.value = SAFE_CONNECT_ERROR;
             }
           }
           return;
         }
         if (status.state === 'failed') {
           state.value = 'failed';
-          error.value = SAFE_STATUS_ERROR;
+          error.value = status.error === 'timeout' ? '等待授权超时，请重试。' : status.error === 'denied' ? '授权被拒绝。' : SAFE_STATUS_ERROR;
           return;
         }
-        await wait(pollIntervalMs, currentController.signal);
+        // Reconcile missed events and older backends using the transaction snapshot.
+        await Promise.race([wait(pollIntervalMs, currentController.signal), new Promise<void>(resolve => { wake = resolve; })]);
+        wake = undefined;
       }
     } catch {
       if (currentGeneration !== generation || currentController.signal.aborted) return;
@@ -113,14 +125,22 @@ export function createDesktopOAuthFlow(
     try {
       await operation;
     } finally {
+      unsubscribe?.();
       if (startPromise === operation) startPromise = null;
     }
   }
 
   async function cancel(clearState = true): Promise<void> {
+    launchUrl.value = '';
     generation++;
     controller?.abort();
     controller = null;
+    const preparing = preparingId;
+    preparingId = null;
+    if (preparing && api.cancelOAuthPreparation) {
+      try { await api.cancelOAuthPreparation(preparing); await startPromise; }
+      catch { error.value = SAFE_CANCEL_ERROR; }
+    }
     const pendingId = transactionId.value;
     if (pendingId) {
       try {
@@ -141,5 +161,5 @@ export function createDesktopOAuthFlow(
     error.value = null;
   }
 
-  return { state, transactionId, redirectUri, error, start, cancel, clearError };
+  return { launchUrl, exchanging, state, transactionId, redirectUri, error, start, cancel, clearError };
 }

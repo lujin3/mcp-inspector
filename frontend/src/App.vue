@@ -1,36 +1,49 @@
 <template>
   <div class="app-layout">
-    <HeaderBar />
+    <HeaderBar :context="view === 'home' ? 'home' : 'inspector'" :server-name="(view === 'connection' ? pendingConfig : activeConfig)?.name" />
     <main class="main-content">
       <ServerHome
         v-if="view === 'home'"
         :configs="connectionConfigs"
         :active-id="activeBinding?.id ?? null"
         :statuses="cardStatuses"
+        :connecting-busy="!oauthOwner && (busy || collectingHeaders)"
+        :oauth-owner="oauthOwner"
         :errors="cardErrors"
         :action-error="homeError"
         :edit-id="homeEditId"
         @edit-consumed="homeEditId = null"
         @open="openServer"
         @save="saveFromHome"
-        @move="moveConfig"
         @delete="deleteFromHome"
         @disconnect="disconnectFromHome"
-      />
-      <ConnectionView
-        v-if="view === 'connection' && pendingConfig"
-        :config="pendingConfig"
-        :status="connectionStatus"
-        :error="connectionError || lastConnectionError || ''"
-        :supplied-headers="connectionHeaders"
-        :oauth-stages="oauthStages"
-        :oauth-state="oauthDisplayState"
-        :oauth-error="oauthDisplayError"
-        @connect="connectWithHeaders"
-        @cancel="cancelConnection"
-        @back="backFromConnection"
-        @edit="editPending"
-      />
+      >
+        <ConnectionView v-if="collectingHeaders && pendingConfig" :key="pendingConfig.id"
+          headers-only :config="pendingConfig" :supplied-headers="connectionHeaders"
+          @connect="connectWithHeaders" @cancel="cancelConnection" />
+
+      </ServerHome>
+      <InspectorWorkspace v-if="view === 'connection' && pendingConfig" pending
+        :server-name="pendingConfig.name" :active-url="pendingConfig.url" :active-headers="[]"
+        :protocol-version="null" :server-info="null" :tools="[]" :resources="[]" :prompts="[]"
+        :resource-inspector="resourceInspector" :prompt-api="mcpApi" :prompts-next-cursor="null"
+        :tool-results="[]" :calling-tools="callingTools" :active-tab="activeTab"
+        @back="backFromConnection">
+        <template #pending-actions>
+          <button type="button" :disabled="busy" @click="grantRejected && oauthOwner === pendingConfig.id ? retryProgress(true) : connectWithHeaders(connectionHeaders)">重试连接</button>
+          <button type="button" :disabled="busy" @click="editPending(pendingConfig.id)">编辑配置</button>
+        </template>
+        <section class="connection-outcome" aria-live="polite">
+          <p v-if="busy">{{ oauthBusy ? '等待浏览器完成授权…' : '正在连接…' }}</p>
+          <template v-else-if="pendingError">
+            <h3>{{ pendingIssue.reason }}</h3>
+            <p>{{ pendingIssue.advice }}</p>
+            <button type="button" @click="details?.show(pendingConfig.name, pendingError)">查看错误详情</button>
+          </template>
+          <p v-else>正在准备连接…</p>
+        </section>
+        <ConnectionErrorDialog ref="details" />
+      </InspectorWorkspace>
       <InspectorWorkspace
         v-if="activeBinding && activeConfig"
         v-show="view === 'inspector'"
@@ -49,7 +62,6 @@
         :prompts-next-cursor="promptsNextCursor"
         :tool-results="toolResults"
         :calling-tools="callingTools"
-        :logs="logs"
         :active-tab="activeTab"
         :connecting="isConnecting"
         @back="view = 'home'"
@@ -58,18 +70,22 @@
         @tab="activeTab = $event"
         @call="handleCallTool"
         @load-more="loadMorePrompts"
-        @clear-logs="clearLogs"
       />
       <section v-if="view === 'connection' && !pendingConfig" class="recovery">
         <p role="alert">{{ connectionError || '找不到要连接的服务器配置。' }}</p>
         <button type="button" @click="view = 'home'">返回首页</button>
       </section>
+      <OAuthProgress v-if="progressOpen && oauthOwner" :name="pendingConfig?.name || oauthOwner" :step="oauthStep" :failure="progressFailure" :url="progressUrl" :since="waitingSince"
+        @background="progressOpen = false" @cancel="stopProgress" @retry="retryProgress(false)" @reauthorize="retryProgress(true)" @reopen="reopenPage" />
     </main>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import ConnectionErrorDialog from './components/ConnectionErrorDialog.vue';
+import { connectionIssue } from '@/utils/connectionIssue';
+import OAuthProgress from './components/OAuthProgress.vue';
 import HeaderBar from './components/HeaderBar.vue';
 import ServerHome from './components/ServerHome.vue';
 import ConnectionView from './components/ConnectionView.vue';
@@ -91,15 +107,17 @@ const homeError = ref('');
 const homeEditId = ref<string | null>(null);
 const failedErrors = reactive<Record<string, string>>({});
 let attempt = 0;
-let inFlightId: string | null = null;
+const inFlightId = ref<string | null>(null);
+const collectingHeaders = ref(false);
+const details = ref<InstanceType<typeof ConnectionErrorDialog> | null>(null);
 
 const {
   serverUrl, headerInputs, connectionStatus, activeBinding, isConnecting, lastConnectionError,
   negotiatedProtocolVersion, serverCapabilities, serverInfo, clientInfo, sessionId,
   dispose, tools, resources, resourceInspector,
-  prompts, promptsNextCursor, loadMorePrompts, logs, visibleHistory, clearLogs, toolResults,
+  prompts, promptsNextCursor, loadMorePrompts, toolResults,
   callingTools, activeTab, connectionConfigs, selectedConfigId, configNameInput, editDraft,
-  loadHistory, saveConfig, editConfig, moveConfig, selectConfig, deleteConfig, connectToServer,
+  loadHistory, saveConfig, editConfig, selectConfig, deleteConfig, connectToServer,
   switchConfig, disconnect, handleCallTool, addHeaderRow, removeHeaderRow,
 } = createConnectionSession({ runningInTauri });
 
@@ -110,7 +128,7 @@ const cardStatuses = computed<Record<string, ConnectionStatus>>(() => {
   for (const config of connectionConfigs.value) result[config.id] = 'disconnected';
   if (activeBinding.value && connectionStatus.value !== 'disconnected') result[activeBinding.value.id] = connectionStatus.value;
   for (const [id, message] of Object.entries(failedErrors)) if (message && result[id] !== 'connecting') result[id] = 'error';
-  if (pendingId.value && (isConnecting.value || (view.value === 'connection' && pendingConfig.value?.headerNames.length && !failedErrors[pendingId.value] && connectionStatus.value !== 'connected'))) result[pendingId.value] = 'connecting';
+  if (pendingId.value && busy.value) result[pendingId.value] = 'connecting';
   return result;
 });
 const cardErrors = computed(() => ({ ...failedErrors }));
@@ -140,11 +158,56 @@ function rememberOAuthBinding(configId: string | null, resource: string | null) 
   } catch { /* Storage may be unavailable in restricted contexts. */ }
 }
 
-const oauthStages = computed(() => runningInTauri
-  ? ['发现授权服务器', '准备 PKCE 事务', '等待系统浏览器回调', '换票并完成 MCP 握手']
-  : ['发现授权服务器', '准备同源 PKCE 事务', '等待顶层页面回调', '换票并完成 MCP 握手']);
 const oauthDisplayState = computed(() => runningInTauri ? oauthFlow.state.value : browserOAuthFlow.state.value);
 const oauthDisplayError = computed(() => runningInTauri ? oauthFlow.error.value ?? '' : browserOAuthFlow.error.value ?? '');
+
+const oauthOwner = ref<string | null>(null);
+const progressOpen = ref(false);
+const progressFailure = ref('');
+const waitingSince = ref(0);
+const restarting = ref(false);
+const grantRejected = ref(false);
+const progressUrl = computed(() => (runningInTauri ? oauthFlow : browserOAuthFlow).launchUrl.value);
+const oauthStep = ref(1);
+function beginProgress(id:string) {
+  grantRejected.value=false;
+  oauthOwner.value=id; progressOpen.value=true; progressFailure.value=''; oauthStep.value=1;
+}
+async function reopenPage() {
+  try {
+    if (runningInTauri && oauthFlow.transactionId.value) await mcpApi.reopenOAuthPage(oauthFlow.transactionId.value);
+    else if (progressUrl.value) location.assign(progressUrl.value);
+  } catch { homeError.value='无法打开系统浏览器，请复制授权链接。'; }
+}
+async function stopProgress() {
+  if (restarting.value) return;
+  await cancelConnection();
+  oauthOwner.value=null; progressOpen.value=false;
+}
+async function retryProgress(fresh:boolean) {
+  const config=pendingConfig.value;
+  if (!config || restarting.value) return;
+  fresh = fresh || grantRejected.value;
+  restarting.value=true;
+  try {
+    if (fresh || oauthStep.value < 4) {
+      if (runningInTauri) await oauthFlow.cancel(); else browserOAuthFlow.cancel();
+    }
+    if (fresh) {
+      await mcpApi.forgetOAuthCache(config.id);
+      if (oauthAuthorizedConfigId.value===config.id) rememberOAuthBinding(null,null);
+    }
+    progressFailure.value=''; delete failedErrors[config.id];
+    if (fresh || oauthStep.value < 4) await startAutomaticOAuth({config_id:config.id,resource:config.url}, true);
+    else await connectAfterAuth(config.id, config.url);
+  } catch { progressFailure.value='未能重新开始授权，请重试。'; }
+  finally { restarting.value=false; }
+}
+const oauthBusy = computed(() => ['starting', 'waiting-for-callback'].includes(oauthDisplayState.value));
+const busy = computed(() => Boolean(inFlightId.value) || isConnecting.value || oauthBusy.value);
+const pendingError = computed(() => connectionError.value || lastConnectionError.value || oauthDisplayError.value || '');
+const pendingIssue = computed(() => connectionIssue(pendingError.value));
+
 
 function oauthConfigFor(config: ConnectionConfigSummary) {
   return oauthAuthorizedConfigId.value === config.id && oauthAuthorizedResource.value === config.url ? config.id : undefined;
@@ -164,14 +227,21 @@ function setupPending(config: ConnectionConfigSummary) {
 async function connectAfterAuth(configId: string, resource: string) {
   const config = connectionConfigs.value.find((item) => item.id === configId);
   if (!config || config.url !== resource || pendingId.value !== configId) return;
+  oauthStep.value=4;
+  const token = attempt;
   await connectToServer(configId);
+  if (token !== attempt || pendingId.value !== configId) return;
   if (connectionStatus.value === 'connected' && activeBinding.value?.id === configId) {
+    oauthOwner.value=null; progressOpen.value=false;
+    delete failedErrors[configId];
     view.value = 'inspector';
   } else {
-    const error = lastConnectionError.value || 'OAuth 已授权，但 MCP 握手连接失败；可重试连接。';
+    const error = grantRejected.value
+      ? '服务器拒绝了当前 OAuth 凭据。点击重试将重新授权。'
+      : 'OAuth 已授权，但 MCP 握手连接失败；可重试连接。';
+    progressFailure.value=error;
     connectionError.value = error;
     failedErrors[configId] = error;
-    view.value = 'connection';
   }
 }
 
@@ -191,29 +261,45 @@ const browserOAuthFlow = createBrowserOAuthFlow(mcpApi, {
     await connectAfterAuth(binding.config_id, binding.resource);
   },
 });
-function syncOAuthState() { /* OAuth state is exposed by computed refs. */ }
+watch(()=>(runningInTauri ? oauthFlow : browserOAuthFlow).exchanging.value, exchanging=>{if(exchanging && oauthOwner.value) oauthStep.value=3;}, {flush:'sync'});
+watch(oauthDisplayState, state => {
+  if (state==='waiting-for-callback' && oauthStep.value < 3) {oauthStep.value=2;waitingSince.value=Date.now();}
+  if (state==='failed') progressFailure.value=oauthDisplayError.value || '授权未能完成，请重试。';
+  if (state === 'failed' && pendingId.value && oauthDisplayError.value) {
+    connectionError.value = oauthDisplayError.value;
+    failedErrors[pendingId.value] = connectionError.value;
+  }
+});
 function openServer(id: string) {
   const config = connectionConfigs.value.find((item) => item.id === id);
   if (!config) return;
+  if (oauthOwner.value) {
+    if (oauthOwner.value===id) progressOpen.value=true;
+    else if (!progressFailure.value) homeError.value='当前仅支持一个活动连接，请先完成或取消正在进行的授权。';
+    else { oauthOwner.value=null; progressOpen.value=false; }
+    if (oauthOwner.value) return;
+  }
+  if (busy.value || collectingHeaders.value) return;
   if (activeBinding.value?.id === id && connectionStatus.value === 'connected') {
     view.value = 'inspector';
     return;
   }
-  if (inFlightId === id || (isConnecting.value && pendingId.value === id)) return;
   setupPending(config);
-  view.value = 'connection';
   const headers = headersForConfig(config);
-  if (headers.some((item) => item.name.trim() && !item.value.trim())) return;
+  collectingHeaders.value = headers.some((item) => item.name.trim() && !item.value.trim());
+  if (collectingHeaders.value) return;
   void connectWithHeaders(headers);
 }
 
 async function connectWithHeaders(headers: HeaderPair[]) {
   const config = pendingConfig.value;
-  if (!config || inFlightId === config.id) return;
+  if (!config || busy.value) return;
+  collectingHeaders.value = false;
+  delete failedErrors[config.id];
   connectionHeaders.value = headers.map((item) => ({ ...item }));
   connectionError.value = '';
   const token = ++attempt;
-  inFlightId = config.id;
+  inFlightId.value = config.id;
   try {
     await switchConfig(config.id, oauthConfigFor(config), connectionHeaders.value);
     if (token !== attempt) return;
@@ -232,32 +318,31 @@ async function connectWithHeaders(headers: HeaderPair[]) {
     connectionError.value = error;
     failedErrors[config.id] = error;
   } finally {
-    if (inFlightId === config.id) inFlightId = null;
+    if (inFlightId.value === config.id) inFlightId.value = null;
   }
 }
 
 async function cancelConnection() {
+  collectingHeaders.value = false;
   const id = pendingId.value;
   attempt++;
-  inFlightId = null;
+  inFlightId.value = null;
   if (isConnecting.value || (id && activeBinding.value?.id === id)) {
     try { await disconnect(); } catch { homeError.value = '关闭连接失败，请稍后重试。'; }
   }
-  if (['starting', 'waiting-for-callback'].includes(oauthDisplayState.value)) {
+  if (oauthOwner.value || ['starting', 'waiting-for-callback'].includes(oauthDisplayState.value)) {
     if (runningInTauri) await oauthFlow.cancel(); else browserOAuthFlow.cancel();
   }
-  syncedOAuthReset();
   connectionHeaders.value = [];
   connectionError.value = '';
   if (id) delete failedErrors[id];
   pendingId.value = null;
   view.value = 'home';
 }
-function syncedOAuthReset() { syncOAuthState(); }
 function backFromConnection() {
   const id = pendingId.value;
-  if (isConnecting.value || ['starting', 'waiting-for-callback'].includes(oauthDisplayState.value)) {
-    void cancelConnection();
+  if (busy.value) {
+    if (oauthOwner.value) void stopProgress(); else void cancelConnection();
     return;
   }
   connectionHeaders.value = [];
@@ -310,7 +395,7 @@ async function disconnectCurrent() {
 }
 async function handleSessionExpired() {
   attempt++;
-  inFlightId = null;
+  inFlightId.value = null;
   pendingId.value = null;
   connectionHeaders.value = [];
   connectionError.value = '';
@@ -320,15 +405,16 @@ async function handleSessionExpired() {
 }
 async function reconnectCurrent() {
   const binding = activeBinding.value;
-  if (!binding?.id || inFlightId) return;
+  if (!binding?.id || busy.value) return;
   const config = connectionConfigs.value.find((item) => item.id === binding.id);
   if (!config) return;
   const headers = binding.headers.map((item) => ({ ...item }));
   connectionError.value = '';
   try { await disconnect(); } catch {
     connectionError.value = '无法关闭当前连接，重连未开始。';
+    pendingId.value = config.id;
+    connectionHeaders.value = headers;
     view.value = 'connection';
-    pendingId.value = null;
     return;
   }
   setupPending(config);
@@ -337,19 +423,24 @@ async function reconnectCurrent() {
 }
 
 
-async function startAutomaticOAuth(context: { config_id: string | null; resource: string; challenge?: string | null }) {
+async function startAutomaticOAuth(context: { config_id: string | null; resource: string; challenge?: string | null }, userInitiated = false) {
   const configId = context.config_id ?? pendingId.value ?? selectedConfigId.value ?? ensureConfigForUrl(context.resource);
   if (!configId || !context.resource) return;
-  if (runningInTauri) {
-    void oauthFlow.start({ config_id: configId, resource: context.resource, client_name: configNameInput.value || 'MCP Inspector' });
-    queueMicrotask(syncOAuthState);
+  if (!runningInTauri && headerInputs.value.some(({ name, value }) => name.trim().toLowerCase() === 'authorization' && value.trim())) return;
+  // A challenge during the post-callback handshake is a rejection of the
+  // new grant. Wait for a user retry; starting here would create a login loop.
+  if (oauthOwner.value === configId && oauthStep.value === 4 && !userInitiated) {
+    grantRejected.value = true;
     return;
   }
-  if (headerInputs.value.some(({ name, value }) => name.trim().toLowerCase() === 'authorization' && value.trim())) return;
+  beginProgress(configId);
+  if (runningInTauri) {
+    void oauthFlow.start({ config_id: configId, resource: context.resource, client_name: configNameInput.value || 'MCP Inspector' });
+    return;
+  }
   const origin = globalThis.location?.origin;
   if (!origin) { browserOAuthFlow.cancel(); return; }
   await browserOAuthFlow.start({ config_id: configId, resource: context.resource, redirect_uri: `${origin}/oauth/callback`, challenge: context.challenge ?? undefined });
-  syncOAuthState();
 }
 function ensureConfigForUrl(url: string): string | null {
   try {
@@ -373,13 +464,13 @@ async function restoreBrowserOAuthCallback() {
     const config = connectionConfigs.value.find((item) => item.id === transaction.config_id && item.url === transaction.resource);
     if (!config) throw new Error('回调对应的服务器配置不存在或地址已修改，请返回首页重新连接。');
     setupPending(config);
+    beginProgress(config.id);
     browserOAuthFlow.resume({ config_id: config.id, resource: config.url });
     await browserOAuthFlow.completeCallback(globalThis.location.href, globalThis.location, globalThis.history, globalThis.sessionStorage);
     try { globalThis.sessionStorage?.removeItem('mcp-browser-oauth-transaction'); } catch { /* Storage can be unavailable in restricted tabs. */ }
   } catch (error) {
     try { globalThis.sessionStorage?.removeItem('mcp-browser-oauth-transaction'); } catch { /* Storage can be unavailable in restricted tabs. */ }
     try { globalThis.history?.replaceState(null, '', '/oauth/callback'); } catch { /* Ignore history restrictions. */ }
-    syncOAuthState();
     connectionError.value = browserOAuthFlow.error.value || (error instanceof Error ? error.message : 'OAuth 回调未能完成，请重新连接。');
     if (pendingId.value) failedErrors[pendingId.value] = connectionError.value;
   }
@@ -401,7 +492,11 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.app-layout { min-height: 100vh; background: radial-gradient(ellipse 80% 50% at 20% -10%, rgba(139, 92, 246, .15), transparent), radial-gradient(ellipse 60% 40% at 80% 10%, rgba(6, 182, 212, .12), transparent), var(--bg-primary); display: flex; flex-direction: column; }
+.app-layout { min-height: 100vh; background: var(--bg-primary); display: flex; flex-direction: column; }
 .main-content { flex: 1; width: 100%; }
+.connection-outcome { min-height:240px; display:grid; align-content:center; justify-items:center; gap:10px; text-align:center; }
+.connection-outcome p { color:var(--text-secondary); }
+.connection-outcome button, .auth-wait button { padding:6px 12px; border:1px solid var(--border-subtle); border-radius:8px; color:var(--primary-color); background:var(--bg-card); cursor:pointer; }
+.auth-wait { margin-bottom:16px; }
 .recovery { max-width: 640px; margin: 40px auto; padding: 24px; text-align: center; }
 </style>

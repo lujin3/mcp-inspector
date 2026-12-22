@@ -1,112 +1,100 @@
 <template>
-  <header class="header">
+  <header class="header" :class="{ 'workspace-topbar': props.context === 'inspector' }">
     <div class="header-inner">
-      <!-- Logo & Brand -->
       <div class="brand">
-        <div class="logo">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
-            <path d="M12 22V12"/>
-            <path d="M3.3 7L12 12l8.7-5"/>
+        <div class="logo" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3 20 7.5v9L12 21l-8-4.5v-9L12 3Z"/>
+            <path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21"/>
           </svg>
         </div>
         <div class="brand-text">
           <h1>MCP Inspector</h1>
-          <div class="brand-meta">
-            <span class="version">v0.0.9</span>
-            <span class="author">by lujin</span>
-          </div>
         </div>
       </div>
-
+      <p class="page-context">{{ context }}</p>
     </div>
   </header>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
+
+const props = withDefaults(defineProps<{
+  context?: 'home' | 'connection' | 'inspector';
+  serverName?: string;
+}>(), { context: 'home', serverName: '' });
+
+const context = computed(() => {
+  if (props.context === 'inspector') return props.serverName ? `${props.serverName} · 调试工作区` : '调试工作区';
+  if (props.context === 'connection') return '连接中';
+  return '服务器配置';
+});
 </script>
 
 <style scoped>
 .header {
-  background: var(--bg-card);
-  border-bottom: 1px solid var(--border-subtle);
-  backdrop-filter: blur(20px);
   position: sticky;
   top: 0;
   z-index: 100;
-  box-shadow: var(--shadow-sm);
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
+/* Let the result pane use the full viewport while scrolling. */
+.workspace-topbar { position:static; }
+
 .header-inner {
-  max-width: 1920px;
+
   margin: 0 auto;
-  padding: 16px 24px;
+  min-height: 60px;
+  padding: 0 32px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 18px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 11px;
+  min-width: 0;
 }
 
 .logo {
-  width: 48px;
-  height: 48px;
-  background: var(--primary-gradient);
-  border-radius: var(--radius-md);
+  width: 34px;
+  height: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
-  box-shadow: 0 4px 16px rgba(139, 92, 246, 0.3);
-  transition: transform var(--transition-normal), box-shadow var(--transition-normal);
-}
-
-.logo:hover {
-  transform: scale(1.05);
-  box-shadow: 0 6px 24px rgba(139, 92, 246, 0.4);
+  color: var(--brand-ink);
+  background: var(--brand-fill);
+  border: 1px solid color-mix(in srgb, var(--primary-color) 45%, transparent);
+  border-radius: 9px;
+  flex-shrink: 0;
 }
 
 .brand-text h1 {
-  font-size: 1.35rem;
-  font-weight: 700;
   margin: 0;
-  background: var(--primary-gradient);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  font-size: 1.02rem;
+  font-weight: 800;
   letter-spacing: -0.02em;
+  color: var(--text-primary);
 }
 
-.brand-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.version {
-  font-size: 0.75rem;
+.page-context {
+  margin: 0;
   color: var(--text-muted);
-  font-weight: 500;
-  background: rgba(139, 92, 246, 0.05);
-  padding: 1px 6px;
-  border-radius: 4px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Light theme overrides removed as they are now default */
-
-.author {
-  font-size: 0.7rem;
-  color: var(--text-dim);
-  font-style: italic;
-  opacity: 0.8;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.5; transform: scale(0.9); }
+@media (max-width: 640px) {
+  .header-inner { padding: 0 16px; min-height: 54px; }
+  .page-context { display: none; }
 }
 </style>

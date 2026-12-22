@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe('ToolList result fidelity', () => {
-  it('separates tool error, content blocks, structured output, schema, annotations, and safe icon', async () => {
+  it('shows the complete formatted payload exactly once without interpreting its contents', async () => {
     const tool: Tool = {
       name: 'inspect',
       title: 'Inspect',
@@ -25,12 +25,7 @@ describe('ToolList result fidelity', () => {
       annotations: { readOnlyHint: true, idempotentHint: true },
       icons: [{ src: 'https://cdn.example/icon.png', mimeType: 'image/png' }],
     };
-    const result = {
-      id: 'result-1',
-      toolName: 'inspect',
-      status: 'error',
-      message: '工具返回错误',
-      timestamp: '12:00:00',
+    const raw = {
       isError: true,
       content: [
         { type: 'text', text: '**safe** <script>alert(1)</script>' },
@@ -38,8 +33,16 @@ describe('ToolList result fidelity', () => {
         { type: 'future-block', value: 'kept-for-diagnostics' },
       ],
       structuredContent: { ok: true },
-      outputSchema: tool.output_schema,
-    } as unknown as ToolResultEntry;
+      extraField: false,
+    };
+    const result: ToolResultEntry = {
+      id: 'result-1',
+      toolName: 'inspect',
+      status: 'error',
+      message: '工具返回错误',
+      timestamp: '12:00:00',
+      payload: JSON.stringify(raw, null, 2),
+    };
 
     root = document.createElement('div');
     document.body.append(root);
@@ -50,14 +53,12 @@ describe('ToolList result fidelity', () => {
     await nextTick();
 
     expect(root.querySelector('.tool-icon-image')?.getAttribute('src')).toBe('https://cdn.example/icon.png');
-    expect(root.querySelector('.result-error-state')?.textContent).toContain('工具错误');
-    expect(root.querySelector('.result-content-text')?.innerHTML).toContain('<strong>safe</strong>');
-    expect(root.querySelector('.result-content-text')?.innerHTML).not.toContain('<script');
-    expect(root.querySelector('.result-content-image')?.textContent).toContain('image/png');
-    expect(root.querySelector('.result-content-annotations')?.textContent).toContain('audience');
-    expect(root.querySelector('.result-content-unknown')?.textContent).toContain('kept-for-diagnostics');
-    expect(root.querySelector('.result-structured')?.textContent).toContain('"ok": true');
-    expect(root.querySelector('.result-output-schema')?.textContent).toContain('"required"');
-    expect(root.querySelector('.result-annotations')?.textContent).toContain('readOnlyHint');
+    const entry = root.querySelector('.local-result')!;
+    expect(root.querySelector('.response-heading time')).toBeNull();
+    expect(entry.querySelector('summary time')?.textContent).toBe('12:00:00');
+    const body = Array.from(entry.children).filter(child => child.tagName !== 'SUMMARY');
+    expect(body).toHaveLength(1);
+    expect(body[0].textContent).toBe(JSON.stringify(raw, null, 2));
+    expect(body[0].children).toHaveLength(0);
   });
 });

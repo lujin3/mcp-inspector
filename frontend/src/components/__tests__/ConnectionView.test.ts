@@ -34,6 +34,28 @@ async function mountView(config: ConnectionConfigSummary, state: {
 }
 
 describe('ConnectionView', () => {
+  it('renders a compact contextual status block with transport and connection phase', async () => {
+    const { props } = await mountView(profile('a', 'Alpha', 'https://alpha.test/mcp'), { status: 'connecting' });
+    expect(root.querySelector('.connection-card')).toBeTruthy();
+    expect(root.textContent).toContain('Streamable HTTP');
+    expect(root.textContent).toContain('正在连接');
+    expect(root.querySelector('.connection-title')?.textContent).toBe('Alpha');
+    props.status = 'disconnected'; await nextTick();
+    expect(root.textContent).toContain('等待补充连接信息');
+  });
+
+  it('renders the OAuth stage rail with semantic step states', async () => {
+    await mountView(profile('a', 'Alpha', 'https://alpha.test/mcp'), {
+      status: 'connecting', oauthStages: ['发现授权服务器', '准备 PKCE', '等待回调', '完成握手'], oauthState: 'waiting-for-callback',
+    });
+    const rail = root.querySelector('.progress-rail');
+    expect(rail).toBeTruthy();
+    const steps = [...root.querySelectorAll('.progress-step')];
+    expect(steps).toHaveLength(4);
+    expect(steps[2]?.className).toContain('active');
+    expect(steps[0]?.className).toContain('complete');
+  });
+
   it('waits for required manual header values before sending any connection', async () => {
     const config = profile('a', 'Alpha', 'https://alpha.test/mcp', ['X-Project', 'Authorization']);
     const { events } = await mountView(config);

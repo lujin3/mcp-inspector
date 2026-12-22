@@ -67,7 +67,6 @@ describe('createConnectionSession', () => {
     ]);
     expect(session.connectionStatus.value).toBe('connected');
     expect(JSON.stringify(storage.dump())).not.toContain('manual-secret');
-    expect(session.logs.value.join(' ')).not.toContain('manual-secret');
   });
 
   it('connects with an authorized configuration identifier without forwarding a token', async () => {
@@ -124,7 +123,7 @@ describe('createConnectionSession', () => {
     expect(api.listPrompts).not.toHaveBeenCalled();
   });
 
-  it('keeps sanitized OAuth and connection error categories in the failure log', async () => {
+  it('keeps sanitized OAuth and connection error categories in the last connection error', async () => {
     const sanitizedFailures = [
       'authorization required',
       'authorization challenge is missing: discover ended with HTTP 401: Unauthorized, key missing',
@@ -146,13 +145,13 @@ describe('createConnectionSession', () => {
 
       await session.connectToServer();
 
-      const entry = session.logs.value.find((line) => line.includes('连接失败'));
-      expect(entry, `a failure log entry must exist for "${message}"`).toBeTruthy();
+      const entry = session.lastConnectionError.value;
+      expect(entry, `a connection error must exist for "${message}"`).toBeTruthy();
       expect(entry).toContain(message);
     }
   });
 
-  it('shows raw desktop connection errors verbatim in the failure log', async () => {
+  it('shows raw desktop connection errors verbatim in the last connection error', async () => {
     // Product decision (2026-12-18): desktop connection failures surface the
     // raw server error text so gateway messages are diagnosable.
     const api = {
@@ -170,9 +169,8 @@ describe('createConnectionSession', () => {
 
     await session.connectToServer();
 
-    const entry = session.logs.value.find((line) => line.includes('连接失败'));
-    expect(entry, 'a failure log entry must exist').toBeTruthy();
-    expect(entry).toContain('Unauthorized, key missing');
+    expect(session.lastConnectionError.value).toBeTruthy();
+    expect(session.lastConnectionError.value).toContain('Unauthorized, key missing');
   });
 
   it('masks unrecognized or raw error details instead of echoing them', async () => {
@@ -189,8 +187,8 @@ describe('createConnectionSession', () => {
 
     await session.connectToServer();
 
-    const entry = session.logs.value.find((line) => line.includes('连接失败'));
-    expect(entry, 'a failure log entry must exist').toBeTruthy();
+    const entry = session.lastConnectionError.value;
+    expect(entry, 'a connection error must exist').toBeTruthy();
     expect(entry).not.toContain('eyJhbGci-secret-token');
     expect(entry).not.toContain('as.example/authorize');
     expect(entry).not.toContain('Bearer');
@@ -334,7 +332,7 @@ describe('createConnectionSession', () => {
     expect(api.listPrompts).not.toHaveBeenCalled();
   });
 
-  it('marks structured tool output invalid when a required schema property is missing', async () => {
+  it('preserves tool output without adding local schema diagnostics', async () => {
     const api = {
       connect: vi.fn(async (url: string, headers: { name: string; value: string }[]) => ({ connected: true, url, headers, protocol_version: '2026-07-28', capabilities: { tools: {} }, server_info: null, client_info: { name: 'mcp-inspector', version: '0.0.9' } })),
       listTools: vi.fn(async () => [{ name: 'inspect', output_schema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } } }]),
@@ -347,8 +345,8 @@ describe('createConnectionSession', () => {
     await session.connectToServer();
     await session.handleCallTool({ name: 'inspect', args: {} });
 
-    expect(session.toolResults.value[0]).toMatchObject({ schemaValid: false });
-    expect(session.toolResults.value[0].schemaError).toContain('$.ok');
+    expect(session.toolResults.value[0].payload).toBe(JSON.stringify({ content: [], structuredContent: {} }, null, 2));
+    expect(session.toolResults.value[0]).not.toHaveProperty('schemaValid');
   });
 
   it('clears active session data on disconnect without mutating API global state', async () => {
@@ -458,7 +456,7 @@ describe('default Authorization header row and Bearer normalization', () => {
     );
   });
 
-describe('persisted activity logs', () => {
+describe('legacy persisted activity logs', () => {
   function makeApi() {
     return {
       connect: vi.fn(async (url: string, headers: { name: string; value: string }[]) => ({
@@ -473,44 +471,17 @@ describe('persisted activity logs', () => {
     };
   }
 
-  it('restores activity logs for the same configuration after a restart and clears them on disconnect', async () => {
-    const storage = createMemoryStorage();
-    const api = makeApi();
-    const first = createConnectionSession({ api, storage, now: () => 10 });
-    const config = first.saveConfig('Persisted Logs', 'https://logs.example/mcp', []);
-    first.selectConfig(config.id);
-    await first.connectToServer();
-    const savedCount = first.logs.value.length;
-    expect(savedCount).toBeGreaterThan(0);
-    expect(JSON.parse(storage.dump()['mcp-activity-logs'] ?? '{}')[config.id]).toHaveLength(savedCount);
-
-    const restarted = createConnectionSession({ api, storage, now: () => 20 });
-    restarted.loadHistory();
-    restarted.selectConfig(config.id);
-    expect(restarted.logs.value).toEqual([]);
-    await restarted.connectToServer();
-    expect(restarted.logs.value.length).toBe(savedCount + 2);
-    expect(restarted.logs.value.join(' ')).toContain('连接成功');
-
-    await restarted.disconnect();
-    expect(restarted.logs.value).toEqual([]);
-    expect(storage.dump()['mcp-activity-logs']).toBeUndefined();
-  });
-
-  it('clearing activity logs removes only the current configuration entry', () => {
+  it('loadHistory clears leftover mcp-activity-logs entries from before the removal', () => {
     const storage = createMemoryStorage();
     storage.setItem('mcp-activity-logs', JSON.stringify({ 'cfg-a': ['[10:00] A'], 'cfg-b': ['[10:01] B'] }));
     const session = createConnectionSession({ api: makeApi(), storage, now: () => 1 });
     session.saveConfig('A', 'https://a.example/mcp', []);
-    const configId = session.connectionConfigs.value[0]!.id;
-    storage.setItem('mcp-activity-logs', JSON.stringify({ [configId]: ['[10:00] A'], 'cfg-b': ['[10:01] B'] }));
-    session.selectConfig(configId);
-    return session.connectToServer().then(() => {
-      session.clearLogs();
-      const persisted = JSON.parse(storage.dump()['mcp-activity-logs'] ?? '{}');
-      expect(persisted[configId]).toBeUndefined();
-      expect(persisted['cfg-b']).toEqual(['[10:01] B']);
-    });
+    storage.setItem('mcp-activity-logs', JSON.stringify({ 'cfg-a': ['[10:00] A'], 'cfg-b': ['[10:01] B'] }));
+
+    session.loadHistory();
+
+    expect(storage.dump()['mcp-activity-logs']).toBeUndefined();
   });
 });
 });
+

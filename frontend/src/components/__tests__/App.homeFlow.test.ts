@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { createApp, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -96,6 +97,30 @@ async function connectAlpha() {
   await vi.waitFor(() => expect(workspaceVisible('Alpha')).toBe(true));
 }
 
+describe('global protocol workbench theme', () => {
+  it('defines the shared workbench tokens and monospace font contract', () => {
+    const styles = readFileSync(new URL('./src/assets/styles.css', `file://${process.cwd()}/`), 'utf8');
+    expect(styles).toContain('--font-mono:');
+    expect(styles).toContain('--bg-primary: #f8fafc');
+    expect(styles).toContain('--primary-color: #4f46e5');
+    expect(styles).toContain('--status-dot: #10b981');
+    expect(styles).toContain('--text-primary: #0f172a');
+    expect(styles).toContain('--info: #475569');
+    expect(styles).toContain(":root[data-theme='dark']");
+  });
+});
+
+describe('shared product header', () => {
+  it('renders the MCP Inspector identity and workbench context without author or version decoration', async () => {
+    await mountApp();
+    const header = root.querySelector('header');
+    expect(header).toBeTruthy();
+    expect(header!.textContent).toContain('MCP Inspector');
+    expect(root.textContent).not.toContain('by lujin');
+    expect(root.textContent).not.toContain('v0.0.9');
+  });
+});
+
 describe('card homepage connection flow', () => {
   it('starts on the homepage without probing or connecting, and loads only after a real handshake', async () => {
     connectMock.mockResolvedValueOnce({ connected: true, url: 'https://alpha.test/mcp', protocol_version: null, capabilities: null, client_info: null });
@@ -105,12 +130,10 @@ describe('card homepage connection flow', () => {
     expect(connectMock).not.toHaveBeenCalled(); expect(listToolsMock).not.toHaveBeenCalled();
 
     clickCard('Alpha'); await nextTick();
-    await vi.waitFor(() => expect(root.textContent).toContain('连接失败'));
+    await vi.waitFor(() => expect(root.textContent).toContain('协议握手失败'));
     expect(workspace()).toBeNull();
-    expect(root.querySelector('.connection-view')).toBeTruthy();
-
-    button('返回首页')!.click(); await nextTick();
-    expect(card('Alpha').textContent).toContain('连接失败');
+    expect(root.querySelector('.pending-workspace')).toBeNull();
+    expect(card('Alpha').textContent).toContain('协议握手失败');
     expect(card('Alpha').querySelector('.card-open')?.getAttribute('aria-label')).toContain('连接 Alpha');
   });
 
@@ -128,6 +151,9 @@ describe('card homepage connection flow', () => {
     open.click(); open.click(); await nextTick(); open.click();
     await vi.waitFor(() => expect(connectMock).toHaveBeenCalledTimes(1));
     expect(workspaceVisible()).toBe(false);
+    expect(root.querySelector('.pending-workspace')).toBeNull();
+    expect(open.textContent).toBe('连接中…'); expect(open.disabled).toBe(true);
+    expect(root.querySelector('.pending-workspace .run-button')).toBeNull();
     finish(undefined);
     await vi.waitFor(() => expect(workspaceVisible('Alpha')).toBe(true));
     expect(listToolsMock).toHaveBeenCalledTimes(1);
@@ -138,7 +164,7 @@ describe('card homepage connection flow', () => {
     await mountApp(); await connectAlpha();
     expect(connectMock).toHaveBeenCalledTimes(1); expect(disconnectMock).toHaveBeenCalledTimes(1);
 
-    button('← 返回首页')!.click(); await nextTick();
+    button('← 返回服务器')!.click(); await nextTick();
     expect(card('Alpha').textContent).toContain('已连接');
     expect(workspaceVisible()).toBe(false);
 
@@ -146,7 +172,7 @@ describe('card homepage connection flow', () => {
     expect(root.querySelector('.connection-view')).toBeTruthy();
     expect(connectMock).toHaveBeenCalledTimes(1); expect(disconnectMock).toHaveBeenCalledTimes(1);
     await setInput('#connection-header-0', 'Bearer temporary-secret');
-    button('取消并返回')!.click(); await nextTick();
+    button('取消')!.click(); await nextTick();
     expect(card('Alpha').textContent).toContain('已连接');
     expect(JSON.stringify(localStorage.getItem('mcp-connection-configs'))).not.toContain('temporary-secret');
 
@@ -167,16 +193,15 @@ describe('card homepage connection flow', () => {
     await mountApp();
     connectMock.mockRejectedValueOnce(new Error('connection: Unauthorized, key missing'));
     clickCard('Alpha'); await nextTick();
-    await vi.waitFor(() => expect(root.querySelector('.connection-view .progress')?.textContent).toContain('connection: Unauthorized, key missing'));
+    await vi.waitFor(() => expect(card('Alpha').textContent).toContain('连接失败'));
     expect(workspace()).toBeNull();
+    expect(root.querySelector('.pending-workspace')).toBeNull();
 
     connectMock.mockRejectedValueOnce(new Error('network down'));
-    button('重试连接')!.click(); await nextTick();
+    button('重试连接')!.click();
     await vi.waitFor(() => expect(connectMock).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(root.querySelector('.connection-view .progress')?.textContent).toContain('请求失败，请检查连接状态和服务器配置'));
-    expect(workspace()).toBeNull();
-
-    button('编辑配置')!.click(); await nextTick();
+    await vi.waitFor(() => expect(card('Alpha').querySelector('.status-label.error')).toBeTruthy());
+    card('Alpha').querySelector<HTMLButtonElement>('.edit-button')!.click(); await nextTick();
     expect(root.querySelector('[aria-label="编辑服务器"]')).toBeTruthy();
     expect(root.querySelector<HTMLInputElement>('#form-name')!.value).toBe('Alpha');
     expect(workspace()).toBeNull();
@@ -186,7 +211,7 @@ describe('card homepage connection flow', () => {
     expect(root.querySelector('[aria-label="编辑服务器"]')).toBeNull();
     expect(card('Alpha').textContent).toContain('连接失败');
   });
-  it('keeps one live workspace with its tab, result, logs and subscription while editing another profile', async () => {
+  it('keeps one live workspace with its tab, result and subscription while editing another profile', async () => {
     await mountApp(); await connectAlpha();
     expect(root.querySelector<HTMLElement>('.inspector-workspace[aria-label^="Alpha"]')?.style.display ?? '').not.toBe('none');
 
@@ -201,12 +226,11 @@ describe('card homepage connection flow', () => {
     await vi.waitFor(() => expect(subscribeResourceMock).toHaveBeenCalledOnce());
 
     const baseline = { connect: connectMock.mock.calls.length, disconnect: disconnectMock.mock.calls.length, tools: listToolsMock.mock.calls.length, watch: watchResourceEventsMock.mock.calls.length, subscribe: subscribeResourceMock.mock.calls.length };
-    button('← 返回首页')!.click(); await nextTick();
+    button('← 返回服务器')!.click(); await nextTick();
     expect(workspaceVisible()).toBe(false);
     expect(card('Alpha').textContent).toContain('已连接');
 
-    card('Beta').querySelector<HTMLButtonElement>('.menu-button')!.click(); await nextTick();
-    button('编辑')!.click(); await nextTick();
+    card('Beta').querySelector<HTMLButtonElement>('.edit-button')!.click(); await nextTick();
     await setInput('#form-name', 'Beta Edited');
     root.querySelector('form')!.dispatchEvent(new Event('submit')); await nextTick();
     expect(card('Beta Edited')).toBeTruthy();
@@ -216,7 +240,7 @@ describe('card homepage connection flow', () => {
     expect(workspaceVisible('Alpha')).toBe(true);
     expect(button('Resources')?.getAttribute('aria-selected')).toBe('true');
     expect(root.textContent).toContain('退订');
-    expect(root.querySelector('.log-panel')?.textContent).toContain('连接成功');
+    expect(root.querySelector('.connected-badge')?.textContent).toBe('已连接');
 
     button('Tools')!.click(); await nextTick();
     expect(root.textContent).toContain('echo-alpha@https://alpha.test/mcp');
@@ -227,7 +251,7 @@ describe('card homepage connection flow', () => {
     expect(subscribeResourceMock).toHaveBeenCalledTimes(baseline.subscribe);
   });
 
-  it('disconnects explicitly from the workspace and from the homepage while retaining saved profiles', async () => {
+  it('disconnects explicitly from the workspace after reopening it while retaining saved profiles', async () => {
     await mountApp(); await connectAlpha();
     button('断开连接')!.click();
     await vi.waitFor(() => expect(root.querySelector('.server-home')).toBeTruthy());
@@ -238,8 +262,9 @@ describe('card homepage connection flow', () => {
 
     clickCard('Alpha'); await nextTick();
     await vi.waitFor(() => expect(workspaceVisible('Alpha')).toBe(true));
-    button('← 返回首页')!.click(); await nextTick();
-    card('Alpha').querySelector<HTMLButtonElement>('.menu-button')!.click(); await nextTick();
+    button('← 返回服务器')!.click(); await nextTick();
+    expect(card('Alpha').querySelector<HTMLButtonElement>('.edit-button')?.disabled).toBe(true);
+    clickCard('Alpha'); await nextTick();
     button('断开连接')!.click();
     await vi.waitFor(() => expect(card('Alpha').textContent).toContain('未连接'));
     expect(workspace()).toBeNull();
@@ -247,25 +272,41 @@ describe('card homepage connection flow', () => {
     expect(localStorage.getItem('mcp-connection-configs')).toContain('"name":"Alpha"');
   });
 
-  it('clears the old panels, results and logs when switching A to B', async () => {
+  it('clears the old panels and results when switching A to B', async () => {
     await mountApp(); await connectAlpha();
     root.querySelector<HTMLElement>('.tool-header')!.click(); await nextTick();
     button('执行工具')!.click();
     await vi.waitFor(() => expect(root.textContent).toContain('echo-alpha@https://alpha.test/mcp'));
 
-    button('← 返回首页')!.click(); await nextTick();
+    button('← 返回服务器')!.click(); await nextTick();
     clickCard('Beta'); await nextTick();
     await setInput('#connection-header-0', 'Bearer beta-token');
     root.querySelector<HTMLButtonElement>('.header-form button[type="submit"]')!.click();
     await vi.waitFor(() => expect(workspaceVisible('Beta')).toBe(true));
     expect(root.querySelector('.inspector-workspace')?.getAttribute('aria-label')).toContain('Beta');
     expect(root.textContent).not.toContain('echo-alpha@https://alpha.test/mcp');
-    expect(root.querySelector('.log-panel')?.textContent).not.toContain('alpha.test');
     expect(disconnectMock).toHaveBeenCalledTimes(2);
     expect(connectMock).toHaveBeenLastCalledWith('https://beta.test/mcp', [{ name: 'Authorization', value: 'Bearer beta-token' }]);
 
-    button('← 返回首页')!.click(); await nextTick();
+    button('← 返回服务器')!.click(); await nextTick();
     expect(card('Alpha').textContent).toContain('未连接'); expect(card('Beta').textContent).toContain('已连接');
+  });
+
+  it('keeps reconnect failure actions in the header and shows only a diagnosis below', async () => {
+    await mountApp(); await connectAlpha();
+    connectMock.mockRejectedValueOnce(new Error('connection: HTTP 403 Forbidden'));
+    button('重连')!.click();
+    await vi.waitFor(() => expect(root.querySelector('.connection-outcome')?.textContent).toContain('无访问权限'));
+    const pending = root.querySelector('.pending-workspace')!;
+    expect(pending.querySelector('[role="tablist"]')).toBeNull();
+    expect(pending.querySelector('.workspace-actions')?.textContent).toContain('重试连接');
+    expect(pending.querySelector('.workspace-actions')?.textContent).toContain('编辑配置');
+    expect(pending.textContent).not.toContain('认证');
+    expect(pending.textContent).not.toContain('HTTP 403');
+    const dialog = pending.querySelector('dialog')!;
+    dialog.showModal = vi.fn();
+    button('查看错误详情')!.click(); await nextTick(); await nextTick();
+    expect(dialog.querySelector('pre')?.textContent).toContain('HTTP 403 Forbidden');
   });
 
   it('replaces the workspace on reconnect without retaining old results', async () => {
@@ -280,7 +321,6 @@ describe('card homepage connection flow', () => {
     await vi.waitFor(() => expect(workspaceVisible('Alpha')).toBe(true));
     expect(workspace()).not.toBe(oldWorkspace);
     expect(root.textContent).not.toContain('echo-alpha@https://alpha.test/mcp');
-    expect(root.querySelector('.log-panel')?.textContent).not.toContain('Tool "echo-alpha"');
     expect(listToolsMock).toHaveBeenCalledTimes(2);
   });
 

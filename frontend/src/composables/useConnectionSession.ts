@@ -16,12 +16,9 @@ import type {
 } from '@/types';
 
 const HISTORY_KEY = 'mcp-connection-configs';
-const LOGS_KEY = 'mcp-activity-logs';
 const LEGACY_HISTORY_KEY = 'mcp-connection-history';
 const HISTORY_LIMIT = 10;
 const MAX_TOOL_RESULTS = 1;
-const MAX_LOGS = 200;
-const VISIBLE_LOG_LIMIT = 5;
 const HISTORY_SUMMARY_LENGTH = 100;
 const DEFAULT_URL = 'http://localhost:8000/mcp';
 
@@ -187,6 +184,8 @@ function formatError(err: unknown, runningInTauri: boolean): string {
     // gateway messages (e.g. "Unauthorized, key missing") are diagnosable.
     return message;
   }
+  // These transport-generated diagnostics contain only a status code, not server data.
+  if (/^MCP (?:discovery|request) failed \(HTTP \d{3}\)\.$/.test(message)) return message;
   if (SANITIZED_ERROR_CATEGORIES.includes(message)) {
     return message;
   }
@@ -208,60 +207,6 @@ function buildPayloadString(value: unknown): string {
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-function validateStructuredValue(value: unknown, schema: Record<string, unknown>, path = '$'): string | undefined {
-  const type = typeof schema.type === 'string' ? schema.type : undefined;
-  const matches = type === undefined
-    || (type === 'object' && !!value && typeof value === 'object' && !Array.isArray(value))
-    || (type === 'array' && Array.isArray(value))
-    || (type === 'string' && typeof value === 'string')
-    || (type === 'number' && typeof value === 'number')
-    || (type === 'integer' && typeof value === 'number' && Number.isInteger(value))
-    || (type === 'boolean' && typeof value === 'boolean')
-    || (type === 'null' && value === null);
-  if (!matches) return `${path} 类型应为 ${type ?? 'unknown'}`;
-  if (type === 'object' && value && typeof value === 'object' && !Array.isArray(value)) {
-    const required = Array.isArray(schema.required) ? schema.required.filter((item): item is string => typeof item === 'string') : [];
-    for (const key of required) if (!(key in value)) return `${path}.${key} 为必填属性`;
-    const properties = asRecord(schema.properties);
-    if (properties) {
-      for (const [key, propertySchema] of Object.entries(properties)) {
-        const propertyRecord = asRecord(propertySchema);
-        if (key in value && propertyRecord) {
-          const error = validateStructuredValue((value as Record<string, unknown>)[key], propertyRecord, `${path}.${key}`);
-          if (error) return error;
-        }
-      }
-    }
-  }
-  const itemSchema = asRecord(schema.items);
-  if (type === 'array' && Array.isArray(value) && itemSchema) {
-    for (let index = 0; index < value.length; index++) {
-      const error = validateStructuredValue(value[index], itemSchema, `${path}[${index}]`);
-      if (error) return error;
-    }
-  }
-  return undefined;
-}
-
-function normalizeToolResult(value: unknown, outputSchema?: Record<string, unknown>): Pick<ToolResultEntry, 'content' | 'structuredContent' | 'outputSchema' | 'schemaValid' | 'schemaError' | 'isError'> {
-  const result = asRecord(value);
-  const structuredContent = result?.structuredContent ?? result?.structured_content;
-  const content = Array.isArray(result?.content) ? result.content.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item) && typeof item.type === 'string').map((item) => ({
-    ...item,
-    type: item.type as string,
-    mimeType: (item.mimeType ?? item.mime_type) as string | undefined,
-  })) : undefined;
-  const schemaError = outputSchema && structuredContent !== undefined ? validateStructuredValue(structuredContent, outputSchema) : undefined;
-  return {
-    content,
-    structuredContent,
-    outputSchema,
-    schemaValid: outputSchema && structuredContent !== undefined ? !schemaError : undefined,
-    schemaError,
-    isError: result?.isError === true || result?.is_error === true,
-  };
 }
 
 export function createConnectionSession(options: ConnectionSessionOptions = {}) {
@@ -287,8 +232,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
   const resourceInspector = createResourceInspector(api, resources);
   const prompts = ref<Prompt[]>([]);
   const promptsNextCursor = ref<string | null>(null);
-  const logs = ref<string[]>([]);
-  const historyExpanded = ref(false);
   const toolResults = ref<ToolResultEntry[]>([]);
   const callingTools = ref(new Set<string>());
   const sessionId = ref<string | null>(null);
@@ -302,70 +245,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
   const activeBinding = ref<ActiveConnectionBinding | null>(null);
   const showHistoryDropdown = ref(false);
   let sessionGeneration = 0;
-  let logsConfigId: string | null = null;
-
-  const visibleHistory = computed(() => (historyExpanded.value ? logs.value : logs.value.slice(0, VISIBLE_LOG_LIMIT)));
-
-  function readPersistedLogs(): Record<string, string[]> {
-    if (!storage) return {};
-    try {
-      const raw = storage.getItem(LOGS_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-      const result: Record<string, string[]> = {};
-      for (const [id, entries] of Object.entries(parsed as Record<string, unknown>)) {
-        if (Array.isArray(entries)) result[id] = entries.filter((entry): entry is string => typeof entry === 'string').slice(0, MAX_LOGS);
-      }
-      return result;
-    } catch {
-      return {};
-    }
-  }
-
-  function writePersistedLogs(entries: Record<string, string[]>) {
-    if (!storage) return;
-    try {
-      if (Object.keys(entries).length > 0) storage.setItem(LOGS_KEY, JSON.stringify(entries));
-      else storage.removeItem(LOGS_KEY);
-    } catch {
-      // Storage can be unavailable in private or restricted browser contexts.
-    }
-  }
-
-  function persistCurrentLogs() {
-    if (!logsConfigId) return;
-    const entries = readPersistedLogs();
-    if (logs.value.length > 0) entries[logsConfigId] = logs.value.slice(0, MAX_LOGS);
-    else delete entries[logsConfigId];
-    writePersistedLogs(entries);
-  }
-
-  function loadPersistedLogs(configId: string | null) {
-    logsConfigId = configId;
-    logs.value = [];
-    if (!configId) return;
-    logs.value = readPersistedLogs()[configId] ?? [];
-  }
-
-  function clearPersistedLogs(configId: string | null) {
-    if (!configId) return;
-    const entries = readPersistedLogs();
-    if (!(configId in entries)) return;
-    delete entries[configId];
-    writePersistedLogs(entries);
-  }
-
-  function pushLog(message: string) {
-    logs.value.unshift(message);
-    if (logs.value.length > MAX_LOGS) logs.value.pop();
-    persistCurrentLogs();
-  }
-
-  function clearLogs() {
-    logs.value = [];
-    persistCurrentLogs();
-  }
 
   function clearSessionState() {
     sessionId.value = null;
@@ -390,6 +269,9 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
 
   function loadHistory() {
     if (!storage) return;
+    // Best-effort migration: the frontend activity log was removed; drop the
+    // leftover persisted entries so they do not linger forever.
+    try { storage.removeItem('mcp-activity-logs'); } catch { /* Best-effort migration cleanup. */ }
     let saved: string | null;
     let sourceKey = HISTORY_KEY;
     try {
@@ -463,7 +345,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       timestamp: now(),
     };
     if (connectionConfigs.value.length >= HISTORY_LIMIT) throw new Error('配置数量已达上限');
-    connectionConfigs.value.unshift(config);
+    connectionConfigs.value.push(config);
     persistHistory();
     return config;
   }
@@ -485,15 +367,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       headers: normalizedHeaders,
       timestamp: now(),
     };
-    persistHistory();
-  }
-
-  function moveConfig(id: string, targetIndex: number) {
-    const index = connectionConfigs.value.findIndex((config) => config.id === id);
-    if (index < 0) return;
-    const [config] = connectionConfigs.value.splice(index, 1);
-    const destination = Math.max(0, Math.min(targetIndex, connectionConfigs.value.length));
-    connectionConfigs.value.splice(destination, 0, config);
     persistHistory();
   }
 
@@ -550,7 +423,8 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       try {
         await api.clearAuthorization(id);
       } catch {
-        pushLog('授权清理失败，配置已保留；请重试清理后再删除。');
+        // The failure is surfaced to the caller by the false return; the
+        // frontend activity log this used to write has been removed.
         return false;
       }
     }
@@ -591,7 +465,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     } catch (err) {
       if (generation !== sessionGeneration) return;
       tools.value = [];
-      pushLog(`[${new Date().toLocaleTimeString()}] list_tools 错误: ${formatError(err, runningInTauri)}`);
     }
     if (generation !== sessionGeneration) return;
     if (!api.listResourcesPage) {
@@ -601,7 +474,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       } catch (err) {
         if (generation !== sessionGeneration) return;
         resources.value = [];
-        pushLog(`[${new Date().toLocaleTimeString()}] list_resources 错误: ${formatError(err, runningInTauri)}`);
       }
     }
     try {
@@ -622,7 +494,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       if (generation !== sessionGeneration) return;
       prompts.value = [];
       promptsNextCursor.value = null;
-      pushLog(`[${new Date().toLocaleTimeString()}] list_prompts 错误: ${formatError(err, runningInTauri)}`);
     }
   }
 
@@ -634,7 +505,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     lastConnectionError.value = null;
     resourceInspector.reset();
     clearSessionState();
-    if (logsConfigId !== selectedConfigId.value) loadPersistedLogs(selectedConfigId.value);
 
     const preparedHeaders = normalizeHeaders(headerInputs.value);
     const targetUrl = serverUrl.value.trim() || DEFAULT_URL;
@@ -650,7 +520,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       serverInfo.value = null;
       clientInfo.value = null;
       lastConnectSummary.value = '';
-      pushLog(`[${new Date().toLocaleTimeString()}] 正在连接: ${new URL(targetUrl).host || 'MCP server'}`);
       const result = oauthConfigId
         ? await api.connect(targetUrl, cloneHeaders(preparedHeaders), { oauth_config_id: oauthConfigId })
         : await api.connect(targetUrl, cloneHeaders(preparedHeaders));
@@ -667,7 +536,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       serverInfo.value = result.server_info ?? null;
       clientInfo.value = result.client_info;
       lastConnectSummary.value = `${new URL(targetUrl).origin}${new URL(targetUrl).pathname}`;
-      pushLog(`[${new Date().toLocaleTimeString()}] 连接成功`);
       {
         if (selectedConfigId.value) {
           const selected = connectionConfigs.value.find((config) => config.id === selectedConfigId.value);
@@ -687,7 +555,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       if (generation !== sessionGeneration) return;
       connectionStatus.value = 'error';
       activeBinding.value = null;
-      lastConnectionError.value = formatError(err, runningInTauri);
+      lastConnectionError.value = oauthConfigId ? 'OAuth 已授权，但 MCP 握手连接失败；可重试连接。' : formatError(err, runningInTauri);
       clearSessionState();
       resourceInspector.reset();
       negotiatedProtocolVersion.value = null;
@@ -698,7 +566,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       resources.value = [];
       prompts.value = [];
       lastConnectSummary.value = '';
-      pushLog(`[${new Date().toLocaleTimeString()}] 连接失败: ${lastConnectionError.value}`);
     } finally {
       if (generation === sessionGeneration) isConnecting.value = false;
     }
@@ -716,8 +583,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     prompts.value = [];
     promptsNextCursor.value = null;
     toolResults.value = [];
-    logsConfigId = null;
-    logs.value = [];
     callingTools.value.clear();
     lastConnectSummary.value = '';
     selectedConfigId.value = config.id;
@@ -750,9 +615,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     prompts.value = [];
     promptsNextCursor.value = null;
     toolResults.value = [];
-    clearPersistedLogs(logsConfigId);
-    logsConfigId = null;
-    logs.value = [];
     lastConnectSummary.value = '';
     negotiatedProtocolVersion.value = null;
     serverCapabilities.value = null;
@@ -776,8 +638,9 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       const known = new Set(prompts.value.map((prompt) => prompt.name));
       prompts.value = [...prompts.value, ...page.prompts.filter((prompt) => !known.has(prompt.name))];
       promptsNextCursor.value = page.nextCursor;
-    } catch (err) {
-      if (generation === sessionGeneration) pushLog(`[${new Date().toLocaleTimeString()}] prompts/list 下一页错误: ${formatError(err, runningInTauri)}`);
+    } catch {
+      // Late or failed pagination: the list stays as-is; the error has no
+      // dedicated UI surface (the activity log it used to write is gone).
     }
   }
 
@@ -787,28 +650,24 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     const targetUrl = binding?.url ?? serverUrl.value;
     const targetHeaders = cloneHeaders(binding?.headers ?? normalizeHeaders(headerInputs.value));
     const timestamp = new Date().toLocaleTimeString();
-    toolResults.value = toolResults.value.filter((r) => r.toolName !== payload.name);
     callingTools.value.add(payload.name);
     try {
       const result = await api.callTool(targetUrl, targetHeaders, payload.name, payload.args);
       if (generation !== sessionGeneration) return;
-      pushLog(`[${timestamp}] Tool "${payload.name}" 成功`);
-      const tool = tools.value.find((candidate) => candidate.name === payload.name);
-      const normalized = normalizeToolResult(result, tool?.output_schema ?? tool?.outputSchema);
-      const failed = normalized.isError === true;
+      const record = asRecord(result);
+      const failed = record?.isError === true || record?.is_error === true;
       pushToolResult({
         id: createToolResultId(now),
         toolName: payload.name,
         status: failed ? 'error' : 'success',
         message: failed ? '工具返回错误' : '调用成功',
         payload: buildPayloadString(result),
-        ...normalized,
+        isError: failed,
         timestamp,
       });
     } catch (err) {
       if (generation !== sessionGeneration) return;
       const message = formatError(err, runningInTauri);
-      pushLog(`[${timestamp}] Tool "${payload.name}" 失败: ${message}`);
       const rpcError = err && typeof err === 'object' && 'code' in err
         ? { code: typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : undefined, message, data: (err as { data?: unknown }).data } as ToolRpcError
         : undefined;
@@ -845,9 +704,6 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     prompts,
     promptsNextCursor,
     loadMorePrompts,
-    logs,
-    historyExpanded,
-    visibleHistory,
     toolResults,
     callingTools,
     activeTab,
@@ -860,11 +716,9 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     showHistoryDropdown,
     addHeaderRow,
     removeHeaderRow,
-    clearLogs,
     loadHistory,
     saveConfig,
     editConfig,
-    moveConfig,
     beginEditConfig,
     commitConfigDraft,
     cancelConfigEdit,

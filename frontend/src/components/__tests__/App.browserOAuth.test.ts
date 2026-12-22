@@ -108,9 +108,9 @@ describe('browser OAuth callback restoration', () => {
   it('keeps the connection view without a workspace when authorization succeeds but the MCP handshake fails', async () => {
     connectMock.mockRejectedValueOnce(new Error('protocol negotiation failed'));
     await mountCallback({ config_id: 'b', resource: 'https://beta.test/mcp', expires_at: Date.now() + 60_000 });
-    await vi.waitFor(() => expect(root.querySelector('.connection-view .progress')?.textContent).toContain('protocol negotiation failed'));
+    await vi.waitFor(() => expect(root.querySelector('.connection-outcome')?.textContent).toContain('协议握手失败'));
     expect(workspaceVisible()).toBe(false);
-    expect(root.querySelector('.connection-view')).toBeTruthy();
+    expect(root.querySelector('.pending-workspace')).toBeTruthy();
     expect(root.textContent).toContain('Beta');
   });
 });

@@ -33,7 +33,7 @@ describe('createDesktopOAuthFlow', () => {
     expect(flow.redirectUri.value).toBe('http://127.0.0.1:6274/oauth/callback');
   });
 
-  it('surfaces the post-authorization MCP connection failure verbatim, keeping the grant usable', async () => {
+  it('surfaces the post-authorization MCP connection failure safely, keeping the grant usable', async () => {
     const api = {
       authorizeDesktop: vi.fn(async () => ({
         transaction_id: 'tx-connect-failure', redirect_uri: 'http://127.0.0.1:6274/oauth/callback', authorization_started: true,
@@ -42,12 +42,13 @@ describe('createDesktopOAuthFlow', () => {
       cancelDesktopOAuth: vi.fn(async () => undefined),
     };
     const flow = createDesktopOAuthFlow(api, { pollIntervalMs: 0 }, async () => {
-      throw new Error('protocol negotiation failed');
+      throw new Error('access_token=private');
     });
 
     await flow.start(options);
 
-    expect(flow.error.value).toBe('protocol negotiation failed');
+    expect(flow.error.value).not.toContain('private');
+    expect(flow.error.value).toContain('MCP 握手连接失败');
 
     flow.clearError();
 
@@ -75,6 +76,18 @@ describe('createDesktopOAuthFlow', () => {
   });
 
 
+  it('reports the backend timeout at the waiting step and drops its launch URL', async () => {
+    const api = {
+      authorizeDesktop: vi.fn(async () => ({ transaction_id:'tx', authorization_started:true, redirect_uri:'loopback', authorization_url:'https://issuer.test/authorize' })),
+      desktopOAuthStatus: vi.fn(async () => ({transaction_id:'tx', state:'failed' as const, exchanging:false, error:'timeout'})),
+      cancelDesktopOAuth: vi.fn(),
+    };
+    const flow = createDesktopOAuthFlow(api);
+    await flow.start(options);
+    expect(flow.error.value).toContain('超时');
+    expect(flow.launchUrl.value).toBe('');
+    expect(flow.exchanging.value).toBe(false);
+  });
   it('does not expose raw backend error details in the UI', async () => {
     const api = {
       authorizeDesktop: vi.fn(async () => { throw new Error('token=very-secret'); }),

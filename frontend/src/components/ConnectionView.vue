@@ -1,23 +1,28 @@
 <template>
-  <section class="connection-view" aria-labelledby="connection-title">
-    <button type="button" class="back" @click="$emit('back')">← 返回首页</button>
+  <section class="connection-view" :class="{ embedded }" :aria-labelledby="embedded ? undefined : 'connection-title'" :aria-label="embedded ? '连接状态' : undefined">
+    <button v-if="!embedded && !headersOnly" type="button" class="back" @click="$emit('back')">← 返回服务器</button>
     <div class="connection-card">
-      <p class="eyebrow">连接 MCP Server</p>
-      <h2 id="connection-title">{{ config.name }}</h2>
-      <p class="target-url">{{ config.url }}</p>
-      <p class="transport">Streamable HTTP · 只显示当前本机会话状态</p>
-      <div class="progress" role="status" aria-live="polite">
+      <p v-if="!headersOnly" class="connection-eyebrow">连接 MCP Server</p>
+      <h2 v-if="!embedded && !headersOnly" id="connection-title" class="connection-title">{{ config.name }}</h2>
+      <p v-if="!embedded && !headersOnly" class="target-url">{{ config.url }}</p>
+      <p v-if="!headersOnly" class="transport">Streamable HTTP · 只显示当前本机会话状态</p>
+      <div v-if="!headersOnly" class="progress" role="status" aria-live="polite">
         <p v-if="error && status !== 'error'" role="alert">{{ error }}</p>
         <p v-if="status === 'connecting' || busy">正在连接 {{ config.name }}…</p>
         <p v-else-if="status === 'error'">连接失败：{{ error || '请检查服务器地址、请求头或授权' }}</p>
         <p v-else-if="!error">等待补充连接信息</p>
       </div>
-      <div v-if="oauthStages?.length" class="oauth-progress" aria-label="授权阶段">
-        <span v-for="(step, index) in oauthStages" :key="step" :class="oauthClass(index)">{{ step }}</span>
+      <div v-if="oauthStages?.length && oauthState !== 'idle'" class="progress-rail" aria-label="授权阶段">
+        <span
+          v-for="(step, index) in oauthStages"
+          :key="step"
+          class="stage progress-step"
+          :class="oauthClass(index)"
+        >{{ step }}</span>
         <p v-if="oauthError" role="alert">{{ oauthError }}</p>
       </div>
       <form v-if="needsHeaders || headerEntries.length" class="header-form" @submit.prevent="submit">
-        <h3>本次请求头</h3>
+        <h3>{{ headersOnly ? config.name + '：' : '' }}本次请求头</h3>
         <p>这些值来自服务器配置；在此修改只用于本次连接，需要长期保存请编辑服务器配置。</p>
         <div v-for="(entry, index) in headerEntries" :key="entry.name" class="header-entry">
           <label :for="`connection-header-${index}`">{{ entry.name }}</label>
@@ -26,7 +31,8 @@
         <p v-if="headerError" role="alert">{{ headerError }}</p>
         <button type="submit" class="primary" :disabled="status === 'connecting' || busy">连接</button>
       </form>
-      <div class="actions">
+      <button v-if="headersOnly" type="button" @click="$emit('cancel')">取消</button>
+      <div v-else class="actions">
         <button v-if="error && !needsHeaders" type="button" class="primary" :disabled="status === 'connecting' || busy" @click="connectAgain">重试连接</button>
         <button type="button" :disabled="status === 'connecting' || busy" @click="$emit('edit', config.id)">编辑配置</button>
         <button type="button" @click="$emit('cancel')">取消并返回</button>
@@ -40,6 +46,8 @@ import { computed, reactive, ref, watch } from 'vue';
 import type { ConnectionConfigSummary, ConnectionStatus, HeaderPair } from '@/types';
 
 const props = withDefaults(defineProps<{
+  headersOnly?: boolean;
+  embedded?: boolean;
   config: ConnectionConfigSummary;
   status?: ConnectionStatus;
   error?: string;
@@ -75,23 +83,37 @@ function oauthClass(index: number) {
 </script>
 
 <style scoped>
-.connection-view { max-width: 820px; margin: 0 auto; padding: 28px 20px; }
-.back { border: 0; background: transparent; color: var(--text-secondary, #64748b); cursor: pointer; margin-bottom: 18px; }
-.connection-card { padding: 28px; background: var(--bg-card, #fff); border: 1px solid var(--border-subtle, #cbd5e1); border-radius: 16px; }
-.eyebrow { margin: 0 0 8px; color: #6d4aff; font-size: 13px; }
-h2 { margin: 0 0 8px; overflow-wrap: anywhere; }
-.target-url { overflow-wrap: anywhere; color: var(--text-secondary, #64748b); }
-.transport { color: var(--text-secondary, #64748b); font-size: 13px; }
-.progress { margin: 22px 0; padding: 14px; border-radius: 10px; background: rgba(109, 74, 255, .07); }
-.oauth-progress { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
-.stage { padding: 5px 10px; border-radius: 20px; border: 1px solid #cbd5e1; font-size: 12px; }
-.stage.active { border-color: #6d4aff; color: #6d4aff; } .stage.complete { border-color: #15803d; color: #15803d; } .stage.failed { border-color: #b91c1c; color: #b91c1c; }
-.header-form { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; }
-.header-form p { margin: 0; color: var(--text-secondary, #64748b); font-size: 13px; }
+.connection-view { max-width: 560px; margin: 0 auto; padding: 30px 20px; }
+.back { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; margin-bottom: 16px; font-size: 13px; }
+.back:hover { color: var(--primary-color); }
+.connection-card { padding: 24px; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; }
+.connection-eyebrow { margin: 0 0 7px; color: var(--primary-color); font-size: 11px; font-weight: 800; letter-spacing: .11em; }
+.connection-title { margin: 0 0 7px; overflow-wrap: anywhere; font-size: 20px; letter-spacing: -.02em; }
+.target-url { overflow-wrap: anywhere; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
+.transport { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
+.progress { margin: 18px 0; padding: 12px 14px; border-radius: 9px; background: var(--panel-bg-subtle); color: var(--text-secondary); font-size: 13px; }
+.progress p { margin: 0; }
+.progress-rail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin: 0 0 18px; }
+.progress-rail p { grid-column: 1 / -1; margin: 0; }
+.progress-step { min-width: 0; padding-top: 7px; border-top: 2px solid var(--border-light); border-radius: 0; color: var(--text-dim); font-size: 10px; line-height: 1.35; padding: 7px 2px 0; }
+.progress-step.active { border-top-color: var(--warning); color: var(--warning); font-weight: 700; }
+.progress-step.complete { border-top-color: var(--success); color: var(--success); }
+.progress-step.failed { border-top-color: var(--error); color: var(--error); }
+.header-form { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; padding: 16px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--input-bg); }
+.header-form h3 { margin: 0; font-size: 13px; }
+.header-form p { margin: 0; color: var(--text-muted); font-size: 12px; }
 .header-entry { display: flex; flex-direction: column; gap: 4px; }
-input { padding: 9px 10px; border: 1px solid var(--border-subtle, #cbd5e1); border-radius: 8px; color: inherit; background: transparent; }
-button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border-subtle, #cbd5e1); background: var(--bg-card, #fff); color: inherit; cursor: pointer; }
-button:disabled { opacity: .45; cursor: not-allowed; } .primary { background: #6d4aff; color: #fff; border-color: #6d4aff; }
-.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
-[role="alert"], .oauth-error { color: #b91c1c; }
+.header-entry label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+.header-entry input { padding: 9px 11px; border: 1px solid var(--border-subtle); border-radius: 8px; color: var(--text-primary); background: var(--bg-card); }
+button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 13px; }
+button:disabled { opacity: .48; cursor: not-allowed; }
+.primary { border-color: var(--primary-color); color: var(--on-primary); background: var(--primary-color); font-weight: 700; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+[role="alert"], .oauth-error { color: var(--error); }
+@media (max-width: 560px) {
+  .connection-view { padding: 20px 14px; }
+  .progress-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.connection-view.embedded { max-width: none; padding: 0; }
+.embedded .connection-card { border: 0; padding: 0; }
 </style>

@@ -56,9 +56,8 @@ describe('createBrowserOAuthFlow', () => {
 
     await expect(flow.completeCallback('https://inspector.example/oauth/callback?code=opaque&state=opaque')).rejects.toThrow();
     expect(flow.state.value).toBe('failed');
-    // Product decision (2026-12-18): the raw connection error is shown
-    // verbatim on the OAuth panel (the same text the connection log shows).
-    expect(flow.error.value).toBe('raw protocol details');
+    expect(flow.error.value).not.toContain('raw protocol details');
+    expect(flow.error.value).toContain('MCP 握手连接失败');
   });
 
   it('cancels the pending transaction and prevents a late callback from connecting', async () => {
