@@ -18,6 +18,7 @@ serde_json = "1.0"
 url = "2.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tauri-plugin-opener = "2"
 
 [dev-dependencies]
 tempfile = "3"

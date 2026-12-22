@@ -795,6 +795,20 @@ fn clear_credentials_after_close(
     close_result.map(|()| cleanup)
 }
 
+/// Opens the backend log directory with the system file manager.
+#[command]
+async fn open_log_directory(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|_| "Could not resolve log directory".to_string())?;
+    fs::create_dir_all(&dir).map_err(|_| "Could not create log directory".to_string())?;
+    app.opener()
+        .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
+        .map_err(|_| "Could not open log directory".to_string())
+}
+
 fn validate_oauth_transport(
     headers: &[HeaderPair],
     oauth_config_id: Option<&str>,
@@ -845,11 +859,39 @@ async fn store_credential(
     })
 }
 
+/// Initializes the global tracing subscriber writing to the daily log files
+/// under the app's log directory. Uses `try_init` so repeated calls (or an
+/// already-initialized global default) fail gracefully instead of panicking.
+fn init_logging(app: &tauri::AppHandle) -> Result<(), String> {    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|err| format!("Could not resolve log directory: {err}"))?;
+    fs::create_dir_all(&dir).map_err(|err| format!("Could not create log directory: {err}"))?;
+    cleanup_old_logs(&dir, today_epoch_day(), LOG_RETENTION_DAYS)
+        .map_err(|err| format!("Could not clean up old logs: {err}"))?;
+    let writer = Arc::new(DailyLogWriter::new(dir));
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .with_writer(writer)
+        .try_init()
+        .map_err(|err| format!("Could not initialize logging: {err}"))?;
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             app.manage(AppState::new(data_dir));
+            if let Err(error) = init_logging(app.handle()) {
+                // Logging is best-effort; never block app startup on it.
+                eprintln!("[mcp-inspector] logging init failed: {error}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -877,7 +919,8 @@ pub fn run() {
             complete_prompt_argument,
             call_tool,
             disconnect_mcp,
-            respond_server_request
+            respond_server_request,
+            open_log_directory
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1449,13 +1492,13 @@ async fn connect_mcp(
     state: State<'_, AppState>,
     payload: Option<ConnectPayload>,
 ) -> Result<ConnectResult, String> {
-    println!("[Tauri] connect_mcp received");
+    tracing::info!("connect_mcp received");
     let payload = payload.unwrap_or_default();
 
     let url = match payload.url {
         Some(ref u) if !u.trim().is_empty() => u.trim().to_string(),
         _ => {
-            println!("No URL provided; using the default endpoint");
+            tracing::info!("no URL provided; using the default endpoint");
             DEFAULT_URL.to_string()
         }
     };
@@ -1473,7 +1516,7 @@ async fn connect_mcp(
         .iter()
         .map(|pair| (pair.name.clone(), pair.value.clone()))
         .collect::<Vec<_>>();
-    println!("{}", connection_log_summary(&url, &headers));
+    tracing::info!("{}", connection_log_summary(&url, &headers));
 
     validate_oauth_transport(&headers, payload.oauth_config_id.as_deref())?;
     let normalized_url = normalize_resource(&url)?;
@@ -1547,11 +1590,16 @@ async fn connect_mcp(
             // Raw handshake detail is shown verbatim per the product decision
             // to surface server errors; only the fixed OAuth-grant states above
             // keep their sanitized text.
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                tracing::warn!("authorized connect failed: {error}");
+                return Err(error.to_string());
+            }
         },
-        None => McpSession::connect(url.clone(), header_tuples)
-            .await
-            .map_err(|err| connection_error_for_frontend(&err))?,
+        None => McpSession::connect(url.clone(), header_tuples).await.map_err(|err| {
+            let mapped = connection_error_for_frontend(&err);
+            tracing::warn!("connect failed: {err}");
+            mapped
+        })?,
     };
     let reported_url = url.clone();
     let negotiated = session.negotiated();
@@ -1937,7 +1985,7 @@ async fn complete_prompt_argument(
 
 #[command]
 async fn call_tool(state: State<'_, AppState>, payload: CallToolPayload) -> Result<Value, String> {
-    println!("[Tauri] call_tool received");
+    tracing::info!("call_tool received: {}", payload.name);
 
     let args = match payload.args {
         Some(Value::Object(map)) => Some(map),
@@ -1954,12 +2002,18 @@ async fn call_tool(state: State<'_, AppState>, payload: CallToolPayload) -> Resu
             .ok_or_else(|| "Not connected to MCP server".to_string())?
     };
 
-    let result = session.call_tool(payload.name, args).await;
+    let result = session.call_tool(payload.name.clone(), args).await;
     result.map_err(|error| match error {
-        McpCallError::InsufficientScope { required_scope } => required_scope
-            .map(|scope| format!("OAuth scope upgrade required: {scope}"))
-            .unwrap_or_else(|| "OAuth scope upgrade required".to_string()),
-        McpCallError::Failed => error_summary("tool call", "request failed"),
+        McpCallError::InsufficientScope { required_scope } => {
+            tracing::warn!("tool call '{}' requires an OAuth scope upgrade", payload.name);
+            required_scope
+                .map(|scope| format!("OAuth scope upgrade required: {scope}"))
+                .unwrap_or_else(|| "OAuth scope upgrade required".to_string())
+        }
+        McpCallError::Failed => {
+            tracing::warn!("tool call '{}' failed", payload.name);
+            error_summary("tool call", "request failed")
+        }
     })
 }
 
