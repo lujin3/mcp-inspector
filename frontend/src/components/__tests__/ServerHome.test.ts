@@ -107,6 +107,19 @@ describe('ServerHome', () => {
     button('取消')!.click(); await nextTick();
   });
 
+  it('toggles the sensitive value and its button label together', async () => {
+    await mountHome(reactive([profile('a', 'Alpha', 'https://a.test/mcp', [{ name: 'Authorization', value: 'example' }])]));
+    root.querySelector<HTMLButtonElement>('.edit-button')!.click(); await nextTick();
+    const toggle = root.querySelector<HTMLButtonElement>('.toggle-value')!;
+    const input = root.querySelector<HTMLInputElement>('.form-header-value')!;
+    for (const [label, type] of [['显示', 'password'], ['隐藏', 'text'], ['显示', 'password']]) {
+      expect(toggle.textContent).toBe(label);
+      expect(input.type).toBe(type);
+      expect(input.value).toBe('example');
+      toggle.click(); await nextTick();
+    }
+  });
+
   it('edits custom header names and values, keeps delete confirmation and exposes cleanup retry', async () => {
     const error = ref('');
     const initialHeaders = [{ name: 'X-Project', value: 'alpha' }];

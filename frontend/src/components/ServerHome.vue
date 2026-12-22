@@ -69,23 +69,37 @@
     <p v-if="activeId && !query" class="active-note">返回首页会保留已连接服务器的会话和调试数据。</p>
 
     <ConnectionErrorDialog ref="details" />
-    <div v-if="form && !confirmDelete" class="modal-backdrop" @click.self="closeForm">
-      <form class="modal" role="dialog" aria-modal="true" :aria-label="form.id ? '编辑服务器' : '添加服务器'" @submit.prevent="submitForm">
-        <h3>{{ form.id ? '编辑服务器' : '添加服务器' }}</h3>
-        <label for="form-name">名称</label>
-        <input id="form-name" v-model="form.name" autocomplete="off" />
-        <label for="form-url">服务器地址</label>
-        <input id="form-url" v-model="form.url" type="url" placeholder="http://localhost:8000/mcp" autocomplete="off" />
-        <div class="header-editor">
-          <span class="field-label">请求头（可选）</span>
-          <div v-for="(entry, index) in form.headers" :key="index" class="form-header-row">
-            <input v-model="entry.name" class="form-header-name" :aria-label="`请求头名称 ${index + 1}`" placeholder="Header 名称" autocomplete="off" />
-            <input v-model="entry.value" class="form-header-value" :aria-label="`请求头值 ${index + 1}`" placeholder="内容（Authorization 可自动加 Bearer）" autocomplete="off" />
-            <button type="button" class="remove-header" :aria-label="`移除请求头 ${index + 1}`" @click="removeFormHeader(index)">移除</button>
+    <div v-if="form && !confirmDelete" class="modal-backdrop editor-backdrop" @click.self="closeForm">
+      <form class="modal server-editor" @keydown.esc.prevent="closeForm" role="dialog" aria-modal="true" :aria-label="form.id ? '编辑服务器' : '添加服务器'" @submit.prevent="submitForm">
+        <header class="editor-heading">
+          <h3>{{ form.id ? '编辑服务器' : '添加服务器' }}</h3>
+          <button type="button" class="editor-close" aria-label="关闭弹窗" @click="closeForm">×</button>
+        </header>
+        <div class="editor-body">
+          <div class="editor-field">
+            <label for="form-name">名称</label>
+            <input id="form-name" v-model="form.name" autocomplete="off" />
           </div>
-          <button type="button" class="add-header" @click="addFormHeader">＋ 添加请求头</button>
+          <div class="editor-field">
+            <label for="form-url">服务器地址</label>
+            <input id="form-url" v-model="form.url" type="url" placeholder="http://localhost:8000/mcp" autocomplete="off" />
+          </div>
+          <div class="editor-field">
+            <span class="field-label">请求头（可选）</span>
+            <div v-for="(entry, index) in form.headers" :key="index" class="form-header-row">
+              <input v-model="entry.name" class="form-header-name" :aria-label="`请求头名称 ${index + 1}`" placeholder="名称" autocomplete="off" spellcheck="false" />
+              <div class="header-value" :class="{ 'has-toggle': sensitive(entry) }">
+                <input v-model="entry.value" class="form-header-value" :type="sensitive(entry) && !revealed.has(entry) ? 'password' : 'text'" :aria-label="`请求头值 ${index + 1}`" placeholder="值" autocomplete="off" spellcheck="false" />
+                <button v-if="sensitive(entry)" type="button" class="toggle-value" :aria-label="`${revealed.has(entry) ? '隐藏' : '显示'}请求头值 ${index + 1}`" @click="toggleValue(entry)">{{ revealed.has(entry) ? '隐藏' : '显示' }}</button>
+              </div>
+              <button type="button" class="remove-header" aria-label="移除请求头" @click="removeFormHeader(index)">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+              </button>
+            </div>
+            <button type="button" class="add-header" @click="addFormHeader">添加请求头</button>
+          </div>
+          <p v-if="formError" role="alert" class="home-error">{{ formError }}</p>
         </div>
-        <p v-if="formError" role="alert" class="home-error">{{ formError }}</p>
         <div class="modal-actions"><button v-if="form.id" type="button" class="btn danger delete-action" @click="requestDelete">删除服务器</button><button type="button" class="btn" @click="closeForm">取消</button><button type="submit" class="btn primary">保存</button></div>
       </form>
     </div>
@@ -130,6 +144,17 @@ const query = ref('');
 const form = ref<{ id?: string; name: string; url: string; headers: HeaderPair[] } | null>(null);
 const formError = ref('');
 const actionError = computed(() => props.actionError);
+
+const revealed = ref(new Set<HeaderPair>());
+function sensitive(header: HeaderPair) {
+  return /^(authorization|proxy-authorization|cookie|set-cookie)$/i.test(header.name.trim())
+    || /token|key|secret/i.test(header.name) || /token|key|secret/i.test(header.value);
+}
+function toggleValue(header: HeaderPair) {
+  if (revealed.value.has(header)) revealed.value.delete(header);
+  else revealed.value.add(header);
+}
+watch(form, () => revealed.value.clear(), { flush: 'sync' });
 
 const confirmDelete = ref<ConnectionConfigSummary | null>(null);
 const activeId = computed(() => props.activeId ?? null);
@@ -274,10 +299,35 @@ function removeConfirmed() {
 .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 31, 35, .42); display: flex; justify-content: center; align-items: center; z-index: 500; padding: 20px; }
 .modal { width: min(500px, 100%); max-height: 90vh; overflow: auto; padding: 22px; border-radius: 14px; background: var(--bg-card); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 9px; }
 .modal h3 { margin: 0 0 6px; }
-.modal input { padding: 9px 11px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--input-bg); color: var(--text-primary); }
-.header-editor { display: flex; flex-direction: column; gap: 8px; }
-.form-header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto; gap: 6px; }
-.add-header, .remove-header { padding: 6px 10px; font-size: 14px; }
+/* The shared create/edit form scrolls independently of its title and actions. */
+.editor-backdrop { padding: 16px; background: rgb(15 23 42 / .4); }
+.server-editor { box-sizing: border-box; width: min(560px, 100%); max-height: calc(100dvh - 32px); padding: 24px; gap: 0; overflow: hidden; border: 0; border-radius: 16px; background: white; }
+.editor-heading { display: flex; align-items: center; justify-content: space-between; flex: none; gap: 12px; }
+.editor-heading h3 { margin: 0; font-size: 18px; font-weight: 600; }
+.server-editor button { cursor: pointer; }
+.editor-close, .remove-header, .toggle-value, .add-header { background: transparent; border: 0; border-radius: 8px; }
+.editor-close { width: 32px; height: 32px; font-size: 22px; color: #64748b; }
+.editor-close:hover { background: #f1f5f9; }
+.editor-body { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-height: 0; margin: 0 -8px; padding: 16px 8px; }
+.editor-field { display: grid; gap: 6px; }
+.editor-field label, .editor-field .field-label { color: #334155; font-size: 13px; font-weight: 600; }
+.editor-field input { box-sizing: border-box; width: 100%; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: white; color: #0f172a; font-size: 14px; }
+.editor-field input:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgb(59 130 246 / .15); }
+.server-editor :is(#form-url, .form-header-name, .form-header-value) { font: 400 14px/1.5 var(--font-mono, monospace); }
+.form-header-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 40px; gap: 6px; }
+.header-value { position: relative; --toggle-width: 24px; --toggle-inset: 12px; font-size: 12px; }
+.header-value.has-toggle input { padding-right: calc(var(--toggle-inset) + var(--toggle-width) + 8px); }
+.toggle-value { position: absolute; inset: 2px var(--toggle-inset) 2px auto; width: var(--toggle-width); padding: 0; white-space: nowrap; color: #2563eb; font-size: 12px; }
+.remove-header { display: grid; place-items: center; color: #64748b; }
+.remove-header:hover { color: #b91c1c; background: #fef2f2; }
+.add-header { justify-self: start; margin-left: -8px; padding: 6px 8px; color: #2563eb; font-size: 14px; }
+.add-header:hover { background: #eff6ff; }
+.server-editor .modal-actions { flex: none; align-items: center; flex-wrap: wrap; border-top: 1px solid #e2e8f0; margin: 0; padding-top: 16px; }
+.server-editor .modal-actions .btn { height: 38px; padding: 0 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: white; font-size: 14px; font-weight: 600; }
+.server-editor .modal-actions .delete-action { margin-right: auto; margin-left: -6px; padding: 0 6px; border: 0; color: #b91c1c; }
+.server-editor .modal-actions .delete-action:hover { background: #fef2f2; }
+.server-editor .modal-actions .primary { color: white; background: #2563eb; border-color: transparent; }
+.server-editor .modal-actions .primary:hover { background: #1d4ed8; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .detail-url { overflow-wrap: anywhere; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12.5px; }
 
@@ -294,5 +344,4 @@ function removeConfirmed() {
   .card-actions { justify-content: stretch; }
   .card-actions .btn { flex: 1; }
 }
-.form-header-name { font-family: var(--font-mono); }
 </style>

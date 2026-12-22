@@ -56,7 +56,7 @@
   --badge-bg: var(--primary-soft);
 
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Consolas, "Noto Sans Mono CJK SC", monospace;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', "Noto Sans Mono CJK SC", monospace;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 14px;
