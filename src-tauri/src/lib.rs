@@ -395,6 +395,182 @@ impl InMemoryCredentialStore {
     }
 }
 
+/// Days of log files kept on disk before cleanup removes them.
+const LOG_RETENTION_DAYS: u64 = 14;
+
+/// Converts a civil date to days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + day as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146097 + doe as i64 - 719468).max(0) as u64
+}
+
+/// Inverse of [`days_from_civil`]: days since 1970-01-01 to (year, month, day).
+fn civil_from_days(days: u64) -> (i64, u32, u32) {
+    let z = days as i64 + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Current UTC day number since 1970-01-01.
+fn today_epoch_day() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() / 86400)
+        .unwrap_or(0)
+}
+
+/// Log file name for a day number: `inspector-YYYY-MM-DD.log`.
+fn log_filename(day: u64) -> String {
+    let (year, month, date) = civil_from_days(day);
+    format!("inspector-{year:04}-{month:02}-{date:02}.log")
+}
+
+/// Extracts the day number from a log file name, if it is one.
+fn parse_log_day(filename: &str) -> Option<u64> {
+    let stem = filename.strip_suffix(".log")?;
+    let date = stem.strip_prefix("inspector-")?;
+    let mut parts = date.split('-');
+    let year = parts.next()?;
+    let month = parts.next()?;
+    let day = parts.next()?;
+    if parts.next().is_some() || year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return None;
+    }
+    let year: i64 = year.parse().ok()?;
+    let month: u32 = month.parse().ok()?;
+    let day: u32 = day.parse().ok()?;
+    Some(days_from_civil(year, month, day))
+}
+
+/// Removes daily log files older than the retention window.
+/// A file is old when `day + keep_days <= today_day`.
+fn cleanup_old_logs(dir: &Path, today_day: u64, keep_days: u64) -> std::io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let filename = entry.file_name().to_string_lossy().to_string();
+        if let Some(day) = parse_log_day(&filename) {
+            if day + keep_days <= today_day {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+type DaySource = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// A `MakeWriter` that writes to `inspector-YYYY-MM-DD.log` in a directory,
+/// switching to a new file when the UTC day changes.
+struct DailyLogWriter {
+    dir: PathBuf,
+    day_source: DaySource,
+    current: std::sync::Mutex<Option<(u64, fs::File)>>,
+}
+
+impl DailyLogWriter {
+    fn new(dir: PathBuf) -> Self {
+        Self::new_with_day_source(dir, Arc::new(today_epoch_day))
+    }
+
+    fn new_with_day_source(dir: PathBuf, source: DaySource) -> Self {
+        Self {
+            dir,
+            day_source: source,
+            current: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn rotate_if_needed(&self, today: u64) -> std::io::Result<()> {
+        let mut guard = self.current.lock().expect("log writer lock poisoned");
+        if let Some((day, _)) = guard.as_ref() {
+            if *day == today {
+                return Ok(());
+            }
+        }
+        fs::create_dir_all(&self.dir)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(log_filename(today)))?;
+        *guard = Some((today, file));
+        // Best-effort retention cleanup on each rotation; ignore errors.
+        let _ = cleanup_old_logs(&self.dir, today, LOG_RETENTION_DAYS);
+        Ok(())
+    }
+
+    fn write_to_today(&self, buf: &[u8]) -> std::io::Result<usize> {
+        let today = (self.day_source)();
+        self.rotate_if_needed(today)?;
+        let mut guard = self.current.lock().expect("log writer lock poisoned");
+        if let Some((_, file)) = guard.as_mut() {
+            file.write_all(buf)?;
+        }
+        Ok(buf.len())
+    }
+}
+
+impl std::io::Write for &DailyLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write_to_today(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut guard = self.current.lock().expect("log writer lock poisoned");
+        if let Some((_, file)) = guard.as_mut() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for &'a DailyLogWriter {
+    type Writer = DailyLogFile<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        DailyLogFile { writer: self }
+    }
+}
+
+/// Adapts `&DailyLogWriter` to the owned `Write` impl `MakeWriter` requires.
+struct DailyLogFile<'a> {
+    writer: &'a DailyLogWriter,
+}
+
+impl std::io::Write for DailyLogFile<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.writer.write_to_today(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut guard = self.writer.current.lock().expect("log writer lock poisoned");
+        if let Some((_, file)) = guard.as_mut() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+}
+
 pub struct AppState {
     session: Mutex<Option<Arc<McpSession>>>,
     active_session_id: Mutex<Option<String>>,
@@ -402,6 +578,7 @@ pub struct AppState {
     credentials: Mutex<CredentialStore>,
     oauth_persistence: Arc<DesktopOAuthPersistence>,
     oauth_transactions: Mutex<HashMap<String, OAuthTransactionState>>,
+    oauth_preparations: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     authorized_sessions: Arc<Mutex<HashMap<String, AuthorizedOAuthSession>>>,
 }
 
@@ -412,6 +589,8 @@ struct AuthorizedOAuthSession {
 }
 
 struct OAuthTransactionState {
+    exchanging: Arc<std::sync::atomic::AtomicBool>,
+    launch_url: Option<String>,
     binding: OAuthTransactionBinding,
     task: Option<tokio::task::JoinHandle<Result<(), String>>>,
     status: String,
@@ -428,6 +607,7 @@ impl AppState {
             credentials: Mutex::new(CredentialStore::new(&credential_root)),
             oauth_persistence: Arc::new(DesktopOAuthPersistence::new(&credential_root)),
             oauth_transactions: Mutex::new(HashMap::new()),
+            oauth_preparations: Mutex::new(HashMap::new()),
             authorized_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -447,6 +627,7 @@ pub struct OAuthStartPayload {
 
 #[derive(Serialize)]
 pub struct OAuthStartResult {
+    pub authorization_url: String,
     pub transaction_id: String,
     pub redirect_uri: String,
     pub authorization_started: bool,
@@ -679,6 +860,9 @@ pub fn run() {
             begin_oauth_scope_upgrade,
             cancel_oauth_mcp,
             oauth_mcp_status,
+            reopen_oauth_page,
+            cancel_oauth_preparation,
+            forget_oauth_cache,
             list_tools,
             list_resources,
             list_resources_page,
@@ -723,6 +907,7 @@ pub fn run() {
 
 #[derive(Serialize)]
 pub struct OAuthTransactionStatus {
+    pub exchanging: bool,
     pub transaction_id: String,
     pub state: String,
     pub error: Option<String>,
@@ -740,14 +925,22 @@ pub struct ClearAuthorizationResult {
 
 #[command]
 async fn authorize_mcp(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     payload: OAuthStartPayload,
 ) -> Result<OAuthStartResult, String> {
-    println!("[Tauri] authorize_mcp received (config_id={}, resource={})", payload.config_id, payload.resource);
+
     let resource = normalize_resource(&payload.resource)?;
     if payload.config_id.trim().is_empty() {
         return Err("OAuth requires a connection configuration".to_string());
     }
+    let key = payload.config_id.clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    state.oauth_preparations.lock().await.insert(key.clone(), stop);
+    let prepared = tokio::select! {
+        biased;
+        _ = stopped => Err("OAuth preparation cancelled".to_string()),
+        result = async {
     let client_secret = resolve_oauth_credential(
         &state,
         &payload.config_id,
@@ -775,11 +968,17 @@ async fn authorize_mcp(
         state.oauth_persistence.clone(),
     )
     .await
-        .inspect_err(|error| println!("[Tauri] begin_authorization failed: {error}"))
-        .map_err(|error| error.to_string())?;
+
+        .map_err(|_| "OAuth authorization configuration failed".to_string())?;
+            Ok::<_, String>((callback, redirect_uri, auth_session))
+        } => result,
+    };
+    state.oauth_preparations.lock().await.remove(&key);
+    let (callback, redirect_uri, auth_session) = prepared?;
     let auth_url = auth_session.authorization_url().to_string();
     validate_authorization_url(&auth_url)?;
 
+    let exchanging = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let transaction_id = new_transaction_id();
     let binding = OAuthTransactionBinding::new(
         payload.config_id,
@@ -793,6 +992,8 @@ async fn authorize_mcp(
         transactions.insert(
             transaction_id.clone(),
             OAuthTransactionState {
+                exchanging: exchanging.clone(),
+                launch_url: Some(auth_url.clone()),
                 binding: binding.clone(),
                 task: None,
                 status: "waiting-for-callback".to_string(),
@@ -815,7 +1016,8 @@ async fn authorize_mcp(
     let callback_transaction_id = transaction_id.clone();
     let authorized_sessions = state.authorized_sessions.clone();
     let task = tokio::spawn(async move {
-        complete_desktop_oauth(
+        let event_id = callback_transaction_id.clone();
+        let result = complete_desktop_oauth(
             callback,
             auth_session,
             binding,
@@ -823,8 +1025,12 @@ async fn authorize_mcp(
             config_id,
             resource,
             authorized_sessions,
+            exchanging,
+            &app,
         )
-        .await
+        .await;
+        let _ = app.emit("oauth-progress", (&event_id, "finished"));
+        result
     });
     if let Some(transaction) = state
         .oauth_transactions
@@ -838,6 +1044,7 @@ async fn authorize_mcp(
         transaction_id: id,
         redirect_uri,
         authorization_started: true,
+        authorization_url: auth_url,
     })
 }
 
@@ -877,6 +1084,8 @@ async fn begin_oauth_scope_upgrade(
     state.oauth_transactions.lock().await.insert(
         transaction_id.clone(),
         OAuthTransactionState {
+            exchanging: Default::default(),
+            launch_url: None,
             binding: binding.clone(),
             task: None,
             status: "waiting-for-callback".to_string(),
@@ -1012,9 +1221,13 @@ async fn oauth_mcp_status(
         if let Some(task) = transaction.task.take() {
             match task.await {
                 Ok(Ok(())) => transaction.status = "authorized".to_string(),
-                Ok(Err(_)) => {
+                Ok(Err(reason)) => {
                     transaction.status = "failed".to_string();
-                    transaction.error = Some("OAuth authorization failed".to_string());
+                    transaction.error = Some(match reason.as_str() {
+                        "OAuth authorization timed out" | "OAuth transaction expired" => "timeout",
+                        "OAuth authorization was denied" => "denied",
+                        _ => "authorization_failed",
+                    }.to_string());
                 }
                 Err(_) => {
                     transaction.status = "failed".to_string();
@@ -1023,11 +1236,34 @@ async fn oauth_mcp_status(
             }
         }
     }
+    let exchanging = transaction.exchanging.load(std::sync::atomic::Ordering::Acquire);
+    if exchanging || transaction.status != "waiting-for-callback" { transaction.launch_url = None; }
     Ok(OAuthTransactionStatus {
+        exchanging,
         transaction_id,
         state: transaction.status.clone(),
         error: transaction.error.clone(),
     })
+}
+
+#[command]
+async fn cancel_oauth_preparation(state: State<'_, AppState>, config_id: String) -> Result<(), String> {
+    if let Some(stop) = state.oauth_preparations.lock().await.remove(&config_id) { let _ = stop.send(()); }
+    Ok(())
+}
+
+#[command]
+async fn reopen_oauth_page(state: State<'_, AppState>, transaction_id: String) -> Result<(), String> {
+    let transactions = state.oauth_transactions.lock().await;
+    let tx = transactions.get(&transaction_id).ok_or("Authorization no longer available")?;
+    if tx.exchanging.load(std::sync::atomic::Ordering::Acquire) || tx.binding.is_expired_at(now_seconds()) { return Err("Authorization no longer available".into()); }
+    open_system_browser(tx.launch_url.as_deref().ok_or("Authorization no longer available")?).map_err(|_| "Could not open browser".to_string())
+}
+
+#[command]
+async fn forget_oauth_cache(state: State<'_, AppState>, config_id: String) -> Result<(), String> {
+    state.authorized_sessions.lock().await.remove(&config_id);
+    state.oauth_persistence.clear(&config_id).map_err(|_| "Could not clear local authorization cache".to_string())
 }
 
 #[command]
@@ -1077,6 +1313,8 @@ async fn complete_desktop_oauth(
     config_id: String,
     resource: String,
     authorized_sessions: Arc<Mutex<HashMap<String, AuthorizedOAuthSession>>>,
+    exchanging: Arc<std::sync::atomic::AtomicBool>,
+    app: &tauri::AppHandle,
 ) -> Result<(), String> {
     let callback_url = callback
         .wait_for_redirect(OAUTH_TRANSACTION_TTL)
@@ -1094,6 +1332,8 @@ async fn complete_desktop_oauth(
     {
         return Err("OAuth callback was rejected".to_string());
     }
+    exchanging.store(true, std::sync::atomic::Ordering::Release);
+    let _ = app.emit("oauth-progress", (&transaction_id, "exchanging"));
     auth_session
         .complete_callback(&callback_url)
         .await
@@ -2309,5 +2549,54 @@ mod tests {
         super::clear_active_session_metadata(&mut active_session_id, &mut active_session_config_id);
         assert_eq!(active_session_id, None);
         assert_eq!(active_session_config_id, None);
+    }
+
+    #[test]
+    fn date_helpers_roundtrip_and_filename() {
+        for (y, m, d) in [(1970i64, 1u32, 1u32), (2000, 2, 29), (2026, 12, 22)] {
+            let day = super::days_from_civil(y, m, d);
+            assert_eq!(super::civil_from_days(day), (y, m, d));
+            assert_eq!(super::log_filename(day), format!("inspector-{y:04}-{m:02}-{d:02}.log"));
+        }
+        assert_eq!(super::parse_log_day("inspector-2026-12-22.log"), Some(super::days_from_civil(2026, 12, 22)));
+        assert_eq!(super::parse_log_day("inspector-abc.log"), None);
+        assert_eq!(super::parse_log_day("other.txt"), None);
+    }
+
+    #[test]
+    fn cleanup_keeps_recent_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        for day in [86u64, 87, 100] {
+            std::fs::write(dir.path().join(super::log_filename(day)), "x").unwrap();
+        }
+        std::fs::write(dir.path().join("unrelated.txt"), "x").unwrap();
+        super::cleanup_old_logs(dir.path(), 100, 14).unwrap();
+        assert!(dir.path().join(super::log_filename(87)).exists());
+        assert!(dir.path().join(super::log_filename(100)).exists());
+        assert!(!dir.path().join(super::log_filename(86)).exists());
+        assert!(dir.path().join("unrelated.txt").exists()); // 非日志文件不动
+    }
+
+    #[test]
+    fn writer_rolls_to_new_file_when_day_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(100));
+        let clock_for_writer = clock.clone();
+        let writer = super::DailyLogWriter::new_with_day_source(
+            dir.path().to_path_buf(),
+            std::sync::Arc::new(move || clock_for_writer.load(std::sync::atomic::Ordering::SeqCst)),
+        );
+        use std::io::Write;
+        (&writer).write_all(b"day-100\n").unwrap();
+        clock.store(101, std::sync::atomic::Ordering::SeqCst);
+        (&writer).write_all(b"day-101\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(super::log_filename(100))).unwrap(),
+            "day-100\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(super::log_filename(101))).unwrap(),
+            "day-101\n"
+        );
     }
 }
