@@ -1,13 +1,26 @@
 # MCP Inspector
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Version](https://img.shields.io/badge/version-0.0.9-green.svg)
+![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)
 ![Tauri](https://img.shields.io/badge/Tauri-v2-orange.svg)
 ![Vue](https://img.shields.io/badge/Vue-3-success.svg)
 
 **MCP Inspector** 是基于 **Tauri 2 + Vue 3** 重构的 MCP (Model Context Protocol) 调试工具。前端通过 Vue 3 构建响应式界面，后端利用 Rust (Tauri) 与 `rmcp` 客户端实现高效稳定的协议交互。
 
 ---
+
+## 下载安装包
+
+在 [GitHub Releases](https://github.com/lujin3/mcp-inspector/releases) 中选择正式版 **v1.0.0**，展开 **Assets**，按系统和处理器选择文件：
+
+| 系统 | 安装包文件名后缀 |
+| --- | --- |
+| Windows x64 | `x86_64-pc-windows-msvc.msi` |
+| Debian / Ubuntu x64 | `x86_64-unknown-linux-gnu.deb` |
+| macOS · Apple Silicon（M 系列） | `aarch64-apple-darwin.dmg` |
+| macOS · Intel | `x86_64-apple-darwin.dmg` |
+
+如果 Releases 中还没有该版本，请查看 [Build & Release 构建进度](https://github.com/lujin3/mcp-inspector/actions/workflows/build.yml)。推送版本标签后，只有四个安装包全部构建成功并上传，正式版才会公开；手动运行工作流只生成可下载的构建产物，不发布版本。
 
 ## ✨ 核心特性
 
@@ -31,9 +44,9 @@
 ## 📸 界面预览
 
 <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-  <img src="./images/ScreenShot_2026-01-04_162901_472.png" alt="Connection & History" style="border-radius: 8px; border: 1px solid #eee;">
-  <img src="./images/ScreenShot_2026-01-04_163007_370.png" alt="Tool Inspection" style="border-radius: 8px; border: 1px solid #eee;">
-  <img src="./images/ScreenShot_2026-01-04_163040_863.png" alt="Resources & Prompts" style="border-radius: 8px; border: 1px solid #eee;">
+  <img src="./images/ScreenShot_2026-12-22_164200_195.png" alt="MCP Inspector 桌面界面截图 1" style="border-radius: 8px; border: 1px solid #eee;">
+  <img src="./images/ScreenShot_2026-12-22_164234_029.png" alt="MCP Inspector 桌面界面截图 2" style="border-radius: 8px; border: 1px solid #eee;">
+  <img src="./images/ScreenShot_2026-12-22_164347_778.png" alt="MCP Inspector 桌面界面截图 3" style="border-radius: 8px; border: 1px solid #eee;">
 </div>
 
 
@@ -107,35 +120,44 @@ npm run build --prefix frontend
 
 ## 🚀 快速上手
 
+以下命令从仓库根目录执行，仅用于本地开发和打包。直接安装桌面版不需要 Node.js 或 Rust。
+
 ### 1. 环境准备
 
-- **Node.js** (推荐 LTS) + npm/yarn/pnpm
-- **Rust Toolchain** (Stable)
-- **Tauri CLI**: `cargo install tauri-cli`
-- **Linux 依赖** (仅 Linux): `sudo apt install libwebkit2gtk-4.1-dev`
-
-### 2. 开发模式
+准备 Node.js 22、npm、稳定版 Rust 及对应平台的 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)，然后安装仓库中锁定的依赖（包括 Tauri CLI）：
 
 ```bash
-cd frontend
-npm install
-npm run tauri
+npm ci
+npm ci --prefix frontend
 ```
 
-> 此命令将启动 Vite 开发服务器 (localhost:5173) 并自动打开 Tauri 桌面窗口，支持热更新。
-
-### 3. 构建发布
+### 2. 启动桌面开发模式
 
 ```bash
-cd frontend
-npm run build
-cd ../src-tauri
-cargo tauri build
+npm run tauri -- dev
 ```
 
-> 构建产物位于 `src-tauri/target/release/bundle`。
+### 3. 为当前平台打包
 
-## 📝 更新日志 (v0.0.9)
+```bash
+npm run tauri -- build
+```
+
+默认安装包目录为 `target/release/bundle/`；指定 Rust target 时为 `target/<target>/release/bundle/`。
+
+## 📝 更新日志
+
+### v1.0.0（正式版）
+
+- 编辑服务器时可逐行显示或隐藏敏感请求头；保存和删除确认流程保持不变。
+- 更新了桌面应用图标和界面截图。
+
+### v1.0.0-beta.1（预发布）
+
+- 工作台可查看后端日志，并按日志级别筛选。
+- 发布流程新增 Apple Silicon 和 Intel 两种 macOS 安装包，并在构建前校验应用版本与 Git 标签是否一致。
+
+### 历史版本 (v0.0.9)
 
 本次更新主要集中在**功能增强**与**工具执行稳定性**：
 
