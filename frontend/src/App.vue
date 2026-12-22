@@ -63,6 +63,7 @@
         :tool-results="toolResults"
         :calling-tools="callingTools"
         :list-errors="listErrors"
+        :can-open-logs="runningInTauri"
         :active-tab="activeTab"
         :connecting="isConnecting"
         @back="view = 'home'"
@@ -71,6 +72,7 @@
         @tab="activeTab = $event"
         @call="handleCallTool"
         @load-more="loadMorePrompts"
+        @open-logs="handleOpenLogs"
       />
       <section v-if="view === 'connection' && !pendingConfig" class="recovery">
         <p role="alert">{{ connectionError || '找不到要连接的服务器配置。' }}</p>
@@ -394,6 +396,10 @@ async function disconnectCurrent() {
   pendingId.value = null;
   try { await disconnect(); view.value = 'home'; }
   catch { homeError.value = '断开连接失败，请重试。'; }
+}
+async function handleOpenLogs() {
+  try { await mcpApi.openLogDirectory(); }
+  catch { console.warn('打开日志目录失败'); }
 }
 async function handleSessionExpired() {
   attempt++;

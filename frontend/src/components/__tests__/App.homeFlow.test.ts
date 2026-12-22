@@ -13,6 +13,7 @@ const watchResourceEventsMock = vi.fn();
 const subscribeResourceMock = vi.fn();
 const unsubscribeResourceMock = vi.fn();
 const clearAuthorizationMock = vi.fn();
+const openLogDirectoryMock = vi.fn(async () => {});
 let sessionExpiredHandler: (() => void) | undefined;
 
 vi.mock('@/api/mcpApi', async () => {
@@ -30,6 +31,7 @@ vi.mock('@/api/mcpApi', async () => {
     subscribeResource: (...args: unknown[]) => subscribeResourceMock(...args),
     unsubscribeResource: (...args: unknown[]) => unsubscribeResourceMock(...args),
     clearAuthorization: (...args: unknown[]) => clearAuthorizationMock(...args),
+    openLogDirectory: () => openLogDirectoryMock(),
     setAuthorizationRequiredHandler: vi.fn(),
     setSessionExpiredHandler: (handler?: () => void) => { sessionExpiredHandler = handler; },
     cancelBrowserOAuth: vi.fn(),
@@ -290,6 +292,13 @@ describe('card homepage connection flow', () => {
 
     button('← 返回服务器')!.click(); await nextTick();
     expect(card('Alpha').textContent).toContain('未连接'); expect(card('Beta').textContent).toContain('已连接');
+  });
+
+  it('opens the backend log directory from the workspace header', async () => {
+    await mountApp(); await connectAlpha();
+
+    button('打开日志')!.click();
+    await vi.waitFor(() => expect(openLogDirectoryMock).toHaveBeenCalledOnce());
   });
 
   it('keeps reconnect failure actions in the header and shows only a diagnosis below', async () => {

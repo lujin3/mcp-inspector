@@ -1692,6 +1692,12 @@ export class McpApiService {
     this.browserActiveConfigByResource.clear();
   }
 
+  /** Opens the backend log directory with the system file manager (desktop only). */
+  async openLogDirectory(): Promise<void> {
+    if (!this.isTauri()) return;
+    await this.invokeFn<void>('open_log_directory');
+  }
+
   async callTool(url: string, headers: HeaderPair[], name: string, args?: Record<string, unknown>): Promise<unknown> {
     if (this.isTauri()) return await this.invokeFn('call_tool', { payload: { name, args: args ?? null } });
     const configId = this.browserActiveConfigByResource.get(url) ?? null;

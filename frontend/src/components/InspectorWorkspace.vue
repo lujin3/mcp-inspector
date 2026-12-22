@@ -17,6 +17,7 @@
         <slot v-if="pending" name="pending-actions" />
         <template v-else>
         <button type="button" :disabled="connecting" @click="$emit('reconnect')">重连</button>
+        <button v-if="canOpenLogs" type="button" @click="$emit('openLogs')">打开日志</button>
         <button type="button" class="danger" @click="$emit('disconnect')">断开连接</button>
         </template>
       </div>
@@ -64,6 +65,7 @@ const props = defineProps<{
   toolResults: ToolResultEntry[];
   callingTools: Set<string>;
   listErrors: ListErrors;
+  canOpenLogs?: boolean;
   activeTab: InspectorTab;
   connecting?: boolean;
 }>();
@@ -98,6 +100,7 @@ defineEmits<{
   tab: [tab: InspectorTab];
   call: [payload: ToolCallPayload];
   loadMore: [];
+  openLogs: [];
 }>();
 const tabs: { value: InspectorTab; label: string }[] = [
   { value: 'tools', label: 'Tools' }, { value: 'resources', label: 'Resources' }, { value: 'prompts', label: 'Prompts' },

@@ -42,13 +42,13 @@ async function mountWorkspace(overrides: Record<string, unknown> = {}, resourceA
   await inspector.bind(state.activeUrl, headers, { subscribe: true }, 'sess-a');
   const events: Record<string, ReturnType<typeof vi.fn>> = {
     back: vi.fn(), reconnect: vi.fn(), disconnect: vi.fn(), tab: vi.fn((tab) => { state.activeTab = tab; }),
-    call: vi.fn(), loadMore: vi.fn(),
+    call: vi.fn(), loadMore: vi.fn(), openLogs: vi.fn(),
   };
   root = document.createElement('div'); document.body.append(root);
   app = createApp({ setup: () => () => h(InspectorWorkspace, {
     ...state,
     onBack: events.back, onReconnect: events.reconnect, onDisconnect: events.disconnect, onTab: events.tab,
-    onCall: events.call, onLoadMore: events.loadMore,
+    onCall: events.call, onLoadMore: events.loadMore, onOpenLogs: events.openLogs,
   }) });
   app.mount(root); await nextTick();
   return { state, inspector, apiResource, promptApi, events };
@@ -107,6 +107,15 @@ describe('InspectorWorkspace', () => {
       listErrors: { tools: 'boom', resources: null, prompts: null },
     });
     expect(root.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('shows the open-logs action only when the backend provides it', async () => {
+    await mountWorkspace();
+    expect([...root.querySelectorAll('button')].some((item) => item.textContent?.includes('打开日志'))).toBe(false);
+
+    const withLogs = await mountWorkspace({ canOpenLogs: true });
+    button('打开日志')!.click();
+    expect(withLogs.events.openLogs).toHaveBeenCalledOnce();
   });
 
   it('passes active url and headers to resource, prompt and pagination panels', async () => {
