@@ -387,6 +387,10 @@ function authorizationServerMetadataUrl(issuerUrl: URL): string {
   return `${issuerUrl.origin}${path}/.well-known/oauth-authorization-server`;
 }
 
+export interface LogCursor { day:number; offset:number }
+export interface LogRow { offset:number; time:string; level:string; message:string }
+export interface LogPage { path:string; day:number; rows:LogRow[]; newer:LogCursor; older:LogCursor|null; reset:boolean; missing:boolean }
+
 export class McpApiService {
   private nextMessageId = 0;
   private readonly isTauri: () => boolean;
@@ -1693,9 +1697,12 @@ export class McpApiService {
   }
 
   /** Opens the backend log directory with the system file manager (desktop only). */
-  async openLogDirectory(): Promise<void> {
+  async readApplicationLogs(serverId:string, before:LogCursor|null, after:LogCursor|null):Promise<LogPage> {
+    return this.invokeFn<LogPage>('read_application_logs', {serverId,before,after});
+  }
+  async openLogDirectory(day?:number): Promise<void> {
     if (!this.isTauri()) return;
-    await this.invokeFn<void>('open_log_directory');
+    await this.invokeFn<void>('open_log_directory', { day });
   }
 
   async callTool(url: string, headers: HeaderPair[], name: string, args?: Record<string, unknown>): Promise<unknown> {

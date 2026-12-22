@@ -2,16 +2,17 @@
    MCP Inspector — protocol workbench foundation
    ===================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
-
 :root {
-  --primary-gradient: linear-gradient(135deg, #818cf8, var(--primary-color));
+  --primary-gradient: linear-gradient(135deg, #60A5FA, var(--primary-color));
   --brand-ink: var(--on-primary);
   --brand-fill: var(--primary-gradient);
-  --primary-color: #4f46e5;
-  --primary-hover: #4338ca;
+  --button-blue: #2563EB;
+  --button-blue-hover: #1D4ED8;
+  --button-blue-bg: #EFF6FF;
+  --primary-color: var(--button-blue);
+  --primary-hover: var(--button-blue-hover);
   --on-primary: #fff;
-  --accent-color: #4f46e5;
+  --accent-color: var(--primary-color);
 
   --bg-primary: #f8fafc;
   --bg-secondary: #ffffff;
@@ -29,8 +30,11 @@
   --success-bg: #d1fae5;
   --danger-border: #fecaca;
   --workspace-chip: #f1f5f9;
+  --workspace-action-ink: #334155;
+  --log-warn-ink: #b45309;
+  --log-warn-bg: #fffbeb;
   --workspace-tabs: #eef2f7;
-  --tool-hover-border: #a5b4fc;
+  --tool-hover-border: #BFDBFE;
   --warning: #895b13;
   --warning-bg: #fff3dc;
   --error: #b91c1c;
@@ -44,14 +48,15 @@
   --shadow-sm: 0 3px 14px rgba(32, 32, 32, .06);
   --shadow-md: 0 10px 28px rgba(32, 32, 32, .08);
   --shadow-lg: 0 18px 48px rgba(32, 32, 32, .10);
-  --shadow-glow: 0 0 0 3px rgba(79, 70, 229, .12);
+  --shadow-glow: 0 0 0 3px rgba(37, 99, 235, .12);
 
   --input-bg: #fafafa;
   --panel-bg-subtle: #f3f4f6;
-  --primary-soft: #eef2ff;
+  --primary-soft: var(--button-blue-bg);
   --badge-bg: var(--primary-soft);
 
-  --font-mono: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Consolas, monospace;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'SFMono-Regular', Consolas, "Noto Sans Mono CJK SC", monospace;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 14px;
@@ -71,10 +76,10 @@
     --primary-gradient: var(--primary-color);
     --brand-ink: var(--primary-color);
     --brand-fill: var(--badge-bg);
-    --primary-color: #b7b5ff;
-    --primary-hover: #cecdff;
+    --primary-color: #93C5FD;
+    --primary-hover: #BFDBFE;
   --on-primary: #191b26;
-    --accent-color: #b7b5ff;
+    --accent-color: var(--primary-color);
     --bg-primary: #191b26;
     --bg-secondary: #232632;
     --bg-tertiary: #2b2f3e;
@@ -89,6 +94,9 @@
     --success-bg: #173a39;
     --danger-border: var(--error);
     --workspace-chip: var(--bg-tertiary);
+  --workspace-action-ink: var(--text-secondary);
+  --log-warn-ink: var(--warning);
+  --log-warn-bg: var(--warning-bg);
     --workspace-tabs: var(--panel-bg-subtle);
     --tool-hover-border: var(--primary-color);
     --warning: #edbb66;
@@ -103,7 +111,7 @@
     --shadow-sm: 0 3px 14px rgba(0, 0, 0, .18);
     --shadow-md: 0 10px 28px rgba(0, 0, 0, .22);
     --shadow-lg: 0 18px 48px rgba(0, 0, 0, .28);
-    --shadow-glow: 0 0 0 3px rgba(183, 181, 255, .16);
+    --shadow-glow: 0 0 0 3px rgba(147, 197, 253, .16);
     --input-bg: #292d3b;
     --panel-bg-subtle: #2b2f3e;
     --badge-bg: #2b2f3e;
@@ -119,10 +127,10 @@
   --primary-gradient: var(--primary-color);
   --brand-ink: var(--primary-color);
   --brand-fill: var(--badge-bg);
-  --primary-color: #b7b5ff;
-  --primary-hover: #cecdff;
+  --primary-color: #93C5FD;
+  --primary-hover: #BFDBFE;
   --on-primary: #191b26;
-  --accent-color: #b7b5ff;
+  --accent-color: var(--primary-color);
   --bg-primary: #191b26;
   --bg-secondary: #232632;
   --bg-tertiary: #2b2f3e;
@@ -137,6 +145,9 @@
   --success-bg: #173a39;
   --danger-border: var(--error);
   --workspace-chip: var(--bg-tertiary);
+  --workspace-action-ink: var(--text-secondary);
+  --log-warn-ink: var(--warning);
+  --log-warn-bg: var(--warning-bg);
   --workspace-tabs: var(--panel-bg-subtle);
   --tool-hover-border: var(--primary-color);
   --warning: #edbb66;
@@ -151,7 +162,7 @@
   --shadow-sm: 0 3px 14px rgba(0, 0, 0, .18);
   --shadow-md: 0 10px 28px rgba(0, 0, 0, .22);
   --shadow-lg: 0 18px 48px rgba(0, 0, 0, .28);
-  --shadow-glow: 0 0 0 3px rgba(183, 181, 255, .16);
+  --shadow-glow: 0 0 0 3px rgba(147, 197, 253, .16);
   --input-bg: #292d3b;
   --panel-bg-subtle: #2b2f3e;
   --badge-bg: #2b2f3e;
@@ -166,20 +177,28 @@
 html { font-size: 16px; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 body {
   margin: 0;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 400;
   background: var(--bg-primary);
   color: var(--text-primary);
-  line-height: 1.6;
+  line-height: 1.5;
   overflow-x: hidden;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb-bg) var(--scrollbar-track-bg);
 }
 #app { min-height: 100vh; display: flex; flex-direction: column; }
-button, input, textarea, select { font: inherit; }
+button, input, textarea, select { font: 400 14px/1.5 var(--font-sans); }
+button { font-weight: 600; }
+h1 { font-size: 28px; font-weight: 700; line-height: 1.3; }
+h2, h3, h4, h5, h6 { font-size: 18px; font-weight: 600; line-height: 1.3; }
+small, label { font-size: 13px; font-weight: 400; }
+b, strong { font-weight: 700; }
 button:disabled { cursor: not-allowed; opacity: .48; }
 :focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
 ::selection { background: var(--badge-bg); color: var(--text-primary); }
-code, pre, .mono { font-family: var(--font-mono); }
+code, pre { font: inherit; }
+input[type="url"], .address-text { font: 400 12.5px/1.5 var(--font-mono); }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--scrollbar-track-bg); }
 ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb-bg); border: 2px solid var(--scrollbar-track-bg); border-radius: 4px; }

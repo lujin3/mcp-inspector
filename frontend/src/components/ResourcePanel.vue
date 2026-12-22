@@ -119,24 +119,24 @@ function toggle(uri: string) { return props.inspector.toggleSubscription(uri); }
 .resource-list { display: grid; gap: 12px; }
 .resource-section { display: grid; gap: 12px; margin-bottom: 24px; }
 .section-header, .resource-heading, .actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.section-header h3 { margin: 0; font-size: 15px; }
-.section-header span { color: var(--text-dim); font-size: .8rem; font-family: var(--font-mono); }
+.section-header h3 { margin: 0; font-size: 18px; }
+.section-header span { color: var(--text-dim); font-size: 13px; font-family: var(--font-sans); }
 .resource-card p { color: var(--text-muted); overflow-wrap: anywhere; }
-.resource-card code, .resource-result code { display: block; overflow-wrap: anywhere; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
+.resource-card code, .resource-result code { display: block; overflow-wrap: anywhere; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12.5px; }
 .actions { justify-content: flex-start; margin-top: 12px; }
-.actions button, .section-header button, .resource-panel > button, .resource-section > button { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 7px 12px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 13px; font-weight: 600; }
+.actions button, .section-header button, .resource-panel > button, .resource-section > button { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 7px 12px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 14px; font-weight: 600; }
 .actions button:hover:not(:disabled), .section-header button:hover:not(:disabled), .resource-section > button:hover:not(:disabled) { border-color: var(--border-light); background: var(--bg-card-hover); }
 button:disabled { opacity: .48; cursor: not-allowed; }
 .variable-input { display: grid; gap: 4px; margin-top: 10px; }
-.variable-input label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+.variable-input label { color: var(--text-secondary); font-size: 12.5px; font-weight: 400; font-family: var(--font-mono); }
 .variable-input input { min-width: 0; padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--input-bg); color: var(--text-primary); }
 .state-banner { color: var(--primary-color); font-size: 13px; }
 .error { color: var(--error); }
 .resource-result { margin-top: 24px; padding: 16px 18px; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-card); }
-.resource-result h3 { margin: 0 0 8px; font-size: 15px; }
+.resource-result h3 { margin: 0 0 8px; font-size: 18px; }
 .content-item { display: grid; gap: 8px; margin-top: 12px; }
-.content-item span { color: var(--text-dim); font-size: 12px; }
-.content-item pre { overflow: auto; max-height: 360px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: var(--input-bg); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 12px; }
+.content-item span { color: var(--text-dim); font-size: 13px; }
+.content-item pre { overflow: auto; max-height: 360px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: var(--input-bg); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 14px; }
 
 .resource-card {
   background: var(--bg-card);
@@ -150,14 +150,14 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   border-color: var(--border-light);
 }
 
-.resource-heading h4 { margin: 0; font-size: 14px; }
+.resource-heading h4 { margin: 0; font-size: 18px; }
 
 .mime-badge {
-  font-size: 0.7rem;
+  font-size: 13px;
   padding: 3px 8px;
   background: var(--badge-bg);
   color: var(--text-muted);
   border-radius: var(--radius-full);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 </style>

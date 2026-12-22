@@ -24,7 +24,7 @@
 
       </ServerHome>
       <InspectorWorkspace v-if="view === 'connection' && pendingConfig" pending
-        :server-name="pendingConfig.name" :active-url="pendingConfig.url" :active-headers="[]"
+        :server-id="pendingConfig.id" :can-open-logs="runningInTauri" :server-name="pendingConfig.name" :active-url="pendingConfig.url" :active-headers="[]"
         :protocol-version="null" :server-info="null" :tools="[]" :resources="[]" :prompts="[]"
         :resource-inspector="resourceInspector" :prompt-api="mcpApi" :prompts-next-cursor="null"
         :tool-results="[]" :calling-tools="callingTools" :list-errors="emptyListErrors" :active-tab="activeTab"
@@ -49,7 +49,7 @@
         v-show="view === 'inspector'"
         :inert="view !== 'inspector'"
         :aria-hidden="view !== 'inspector'"
-        :server-name="activeConfig.name"
+        :server-id="activeConfig.id" :server-name="activeConfig.name"
         :active-url="activeBinding.url"
         :active-headers="activeBinding.headers"
         :protocol-version="negotiatedProtocolVersion"
@@ -72,7 +72,6 @@
         @tab="activeTab = $event"
         @call="handleCallTool"
         @load-more="loadMorePrompts"
-        @open-logs="handleOpenLogs"
       />
       <section v-if="view === 'connection' && !pendingConfig" class="recovery">
         <p role="alert">{{ connectionError || '找不到要连接的服务器配置。' }}</p>
@@ -396,10 +395,6 @@ async function disconnectCurrent() {
   pendingId.value = null;
   try { await disconnect(); view.value = 'home'; }
   catch { homeError.value = '断开连接失败，请重试。'; }
-}
-async function handleOpenLogs() {
-  try { await mcpApi.openLogDirectory(); }
-  catch { console.warn('打开日志目录失败'); }
 }
 async function handleSessionExpired() {
   attempt++;

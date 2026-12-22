@@ -31,6 +31,7 @@ vi.mock('@/api/mcpApi', async () => {
     subscribeResource: (...args: unknown[]) => subscribeResourceMock(...args),
     unsubscribeResource: (...args: unknown[]) => unsubscribeResourceMock(...args),
     clearAuthorization: (...args: unknown[]) => clearAuthorizationMock(...args),
+    readApplicationLogs: vi.fn(async()=>({rows:[{offset:0,time:'2026-12-22T10:18:01.000Z',level:'WARN',message:'earlier warning'},{offset:10,time:'2026-12-22T10:18:02.594Z',level:'WARN',message:'backend::connection: sample warning'}],day:1,path:'/logs/example.log',newer:{day:1,offset:20},older:null,reset:false,missing:false})),
     openLogDirectory: () => openLogDirectoryMock(),
     setAuthorizationRequiredHandler: vi.fn(),
     setSessionExpiredHandler: (handler?: () => void) => { sessionExpiredHandler = handler; },
@@ -104,7 +105,7 @@ describe('global protocol workbench theme', () => {
     const styles = readFileSync(new URL('./src/assets/styles.css', `file://${process.cwd()}/`), 'utf8');
     expect(styles).toContain('--font-mono:');
     expect(styles).toContain('--bg-primary: #f8fafc');
-    expect(styles).toContain('--primary-color: #4f46e5');
+    expect(styles).toContain('--button-blue: #2563EB');
     expect(styles).toContain('--status-dot: #10b981');
     expect(styles).toContain('--text-primary: #0f172a');
     expect(styles).toContain('--info: #475569');
@@ -297,7 +298,44 @@ describe('card homepage connection flow', () => {
   it('opens the backend log directory from the workspace header', async () => {
     await mountApp(); await connectAlpha();
 
-    button('打开日志')!.click();
+    button('日志')!.click();
+    await vi.waitFor(()=>expect(root.querySelector('dialog')?.textContent).toContain('sample warning'));
+    const drawer = root.querySelector<HTMLDialogElement>('dialog[aria-label="应用日志"]')!;
+    const summary = drawer.querySelector('summary')!;
+    expect(summary.querySelector('time')?.title).toBe('2026-12-22T10:18:02.594Z');
+    expect(summary.querySelector('time')?.textContent).toMatch(/^\d{2}:\d{2}:\d{2}\.594$/);
+    expect(summary.textContent).not.toContain('backend::connection');
+    expect(drawer.querySelector('details pre')?.textContent).toContain('backend::connection: sample warning');
+    expect(drawer.querySelector('footer')?.textContent).toContain('已加载 2 行');
+    const search = drawer.querySelector<HTMLInputElement>('input[type=search]')!;
+    search.value = 'no-match'; search.dispatchEvent(new Event('input')); await nextTick();
+    expect(drawer.querySelector('summary')).toBeNull();
+    search.value = ''; search.dispatchEvent(new Event('input')); await nextTick();
+    const filter = drawer.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
+    filter.click(); await nextTick();
+    const key = async (value: string) => {
+      drawer.querySelector('[role="listbox"]')!.dispatchEvent(new KeyboardEvent('keydown', { key:value, bubbles:true, cancelable:true }));
+      await nextTick();
+    };
+    expect(filter.getAttribute('aria-expanded')).toBe('true');
+    await key('ArrowDown'); await key('ArrowDown');
+    expect(drawer.querySelector('summary')).not.toBeNull(); // Navigation alone does not filter.
+    await key('Enter');
+    expect(drawer.querySelector('summary')).toBeNull();
+    filter.click(); await nextTick(); await key('ArrowUp'); await key('Escape');
+    expect(filter.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(filter);
+    expect(drawer.isConnected).toBe(true);
+    expect(drawer.querySelector('summary')).toBeNull();
+    filter.click(); await nextTick();
+    drawer.querySelectorAll<HTMLElement>('[role="option"]')[1].click(); await nextTick();
+    expect(drawer.querySelector('summary')).not.toBeNull();
+    filter.click(); await nextTick();
+    expect(drawer.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain('警告');
+    search.dispatchEvent(new Event('pointerdown', {bubbles:true})); await nextTick();
+    expect(filter.getAttribute('aria-expanded')).toBe('false');
+    expect(openLogDirectoryMock).not.toHaveBeenCalled();
+    button('打开目录')!.click();
     await vi.waitFor(() => expect(openLogDirectoryMock).toHaveBeenCalledOnce());
   });
 

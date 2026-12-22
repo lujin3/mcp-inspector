@@ -29,3 +29,5 @@ Thumbs.db
 # Logs
 *.log
 docs/superpowers/
+.superpowers/
+openspec/

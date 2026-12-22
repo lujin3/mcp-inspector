@@ -33,7 +33,7 @@
             </svg>
           </div>
           <div class="tool-meta">
-            <h3>{{ tool.title || tool.name }}</h3>
+            <h3 :title="tool.title || tool.name"><template v-for="(part, i) in (tool.title || tool.name).split('_')" :key="i"><template v-if="i">_<wbr></template>{{ part }}</template></h3>
             <p v-if="tool.description && expandedTool !== tool.name" class="tool-desc-preview">{{ tool.description }}</p>
           </div>
         </div>
@@ -67,10 +67,7 @@
           <div class="fields-grid">
             <div class="schema-field" v-for="field in fields(tool)" :key="field">
               <div class="field-header">
-                <div class="field-info">
-                  <span class="field-name">{{ field }}</span>
-                  <span v-if="isRequired(tool, field)" class="required-badge">必填</span>
-                </div>
+                <span class="field-name">{{ field }}<span v-if="isRequired(tool, field)" class="required-mark" aria-label="必填" title="必填">*</span></span>
                 <span v-if="fieldType(tool, field)" class="field-type" :title="`调试: inputType=${getInputType(tool, field)}, schemaType=${fieldType(tool, field)}`">{{ fieldType(tool, field) }}</span>
               </div>
               <p v-if="fieldDescription(tool, field)" class="field-desc">{{ fieldDescription(tool, field) }}</p>
@@ -348,6 +345,13 @@ function getEnumOptions(tool: Tool, field: string): string[] {
 function getPlaceholder(tool: Tool, field: string): string {
   const schema = propertySchema(tool, field);
   const type = normalizeType(schema?.type);
+  // Examples are display hints only; never initialize the submitted value from them.
+  if ((!type || type === 'string') && typeof schema?.description === 'string') {
+    const temporal = /(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|yyyy[-/]mm[-/]dd)(?:[T ](?:\d{1,2}:\d{2}|hh:mm)(?::(?:\d{2}|ss))?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?|\b(?:\d{1,2}:\d{2}(?::\d{2})?|hh:mm(?::ss)?)\b/i;
+    const example = schema.description.match(/(?:例如|示例|比如|例[:：]|for example|e\.g\.|example)\s*[:：]?\s*[`"'“]?([^\n；;]+)/i);
+    const hint = example?.[1].match(temporal) ?? schema.description.match(temporal);
+    if (hint) return hint[0];
+  }
   if (schema?.default !== undefined) return `默认: ${JSON.stringify(schema.default)}`;
   switch (type) {
     case 'number':
@@ -521,9 +525,10 @@ function handleCall(tool: Tool) {
 
 <style scoped>
 .tool-list {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .empty-state {
@@ -545,20 +550,20 @@ function handleCall(tool: Tool) {
   border-radius: 12px;
   color: var(--primary-color);
   background: var(--badge-bg);
-  font-family: var(--font-mono);
-  font-size: 16px;
+  font-family: var(--font-sans);
+  font-size: 14px;
   margin-bottom: 14px;
 }
 
 .empty-state h3 {
-  font-size: 1.05rem;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 7px;
 }
 
 .empty-state p {
-  font-size: 0.88rem;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -579,10 +584,10 @@ function handleCall(tool: Tool) {
 .tool-card:hover { border-color:var(--tool-hover-border); box-shadow:var(--shadow-sm); }
 
 .tool-header {
-  padding: 15px 16px;
+  padding: 14px 16px;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  gap: 10px;
+  align-items: flex-start;
   cursor: pointer;
   transition: background var(--transition-fast);
 }
@@ -625,26 +630,35 @@ function handleCall(tool: Tool) {
 }
 
 .tool-meta h3 {
-  font-size: 0.95rem;
-  font-weight: 700;
+  font: 600 14px/1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   margin: 0 0 4px;
   color: var(--text-primary);
 }
 
+.tool-card.expanded .tool-meta h3 {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
 .tool-desc-preview {
-  font-size: 0.82rem;
+  font-size: 13px;
   color: var(--text-muted);
   margin: 0;
-  line-height: 1.4;
+  line-height: 1.6;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 400px;
 }
 
 .markdown-description {
   margin-top: 12px;
-  font-size: 0.88rem;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--text-secondary);
   border-bottom: 1px dashed var(--border-subtle);
@@ -664,9 +678,9 @@ function handleCall(tool: Tool) {
   color: var(--primary-color);
   padding: 2px 5px;
   border-radius: 4px;
-  font-family: var(--font-mono);
-  font-size: 0.85em;
-  font-weight: 500;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 400;
 }
 .markdown-description :deep(pre) {
   background: var(--input-bg);
@@ -692,20 +706,24 @@ function handleCall(tool: Tool) {
 
 .tool-actions {
   display: flex;
-  align-items: center;
+  flex-shrink: 0;
+  align-items: flex-start;
   gap: 10px;
 }
 
 .fields-count {
-  font-size: 0.75rem;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 13px;
   padding: 3px 10px;
   background: var(--badge-bg);
   color: var(--primary-color);
   border-radius: var(--radius-full);
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .expand-btn {
+  flex-shrink: 0;
   width: 28px;
   height: 28px;
   background: transparent;
@@ -737,8 +755,8 @@ function handleCall(tool: Tool) {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.8rem;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 400;
   color: var(--text-muted);
   margin: 16px 0 10px;
 }
@@ -755,7 +773,7 @@ function handleCall(tool: Tool) {
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: 12.5px;
   resize: vertical;
   min-height: 100px;
   transition: border-color var(--transition-fast);
@@ -763,7 +781,7 @@ function handleCall(tool: Tool) {
 
 .json-textarea.small {
   min-height: 70px;
-  font-size: 0.8rem;
+  font-size: 12.5px;
 }
 
 .json-textarea:focus {
@@ -781,9 +799,9 @@ function handleCall(tool: Tool) {
   align-items: center;
   gap: 4px;
   margin-top: 6px;
-  font-size: 0.75rem;
+  font-size: 13px;
   color: var(--error);
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .fields-grid {
@@ -792,54 +810,45 @@ function handleCall(tool: Tool) {
 }
 
 .schema-field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .field-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.field-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .field-name {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
+  font: 600 13px/1.5 var(--font-mono);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
-.required-badge {
-  font-size: 0.65rem;
-  padding: 2px 6px;
-  background: var(--error-bg);
+.required-mark {
   color: var(--error);
-  border-radius: var(--radius-full);
-  font-weight: 700;
+  margin-left: 2px;
 }
 
 .field-type {
-  font-size: 0.7rem;
+  font-size: 13px;
   padding: 2px 8px;
   background: var(--badge-bg);
   color: var(--text-muted);
   border-radius: var(--radius-full);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 
+.schema-field > :not(:first-child, .field-desc) { margin-top: 6px; }
+
 .field-desc {
-  font-size: 0.78rem;
-  color: var(--text-dim);
-  margin: 0 0 4px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin: 4px 0 0;
+  line-height: 1.5;
 }
 
 .field-input {
@@ -849,7 +858,7 @@ function handleCall(tool: Tool) {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: 14px;
   transition: border-color var(--transition-fast);
 }
 
@@ -870,7 +879,7 @@ function handleCall(tool: Tool) {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: 14px;
   cursor: pointer;
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23829398' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
@@ -940,8 +949,8 @@ function handleCall(tool: Tool) {
   border: 1px solid var(--primary-color);
   border-radius: var(--radius-md);
   color: var(--on-primary);
-  font-size: 0.9rem;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -1005,8 +1014,8 @@ function handleCall(tool: Tool) {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
-  font-weight: 800;
+  font-size: 13px;
+  font-weight: 400;
   letter-spacing: 0.05em;
 }
 
@@ -1014,13 +1023,13 @@ function handleCall(tool: Tool) {
 .result-status-pill.error { color: var(--error); }
 
 .result-time {
-  font-size: 0.7rem;
+  font-size: 13px;
   color: var(--text-dim);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 
 .result-msg {
-  font-size: 0.85rem;
+  font-size: 14px;
   margin: 0 0 10px;
   color: var(--text-secondary);
   line-height: 1.5;
@@ -1034,7 +1043,7 @@ function handleCall(tool: Tool) {
   background: var(--input-bg);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 0.78rem;
+  font-size: 12.5px;
   color: var(--text-secondary);
   overflow: auto;
   max-height: 300px;
@@ -1062,8 +1071,8 @@ function handleCall(tool: Tool) {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.85rem;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 600;
   color: var(--error);
   margin-bottom: 8px;
 }
@@ -1075,7 +1084,7 @@ function handleCall(tool: Tool) {
 }
 
 .error-list li {
-  font-size: 0.82rem;
+  font-size: 13px;
   color: var(--text-secondary);
   margin: 4px 0;
   position: relative;
@@ -1086,7 +1095,7 @@ function handleCall(tool: Tool) {
   position: absolute;
   left: -12px;
   color: var(--error);
-  font-weight: bold;
+  font-weight: 400;
 }
 
 .error-list strong {
@@ -1095,7 +1104,7 @@ function handleCall(tool: Tool) {
 }
 
 .tool-console { display:grid; grid-template-columns:minmax(360px, 420px) minmax(0, 1fr); gap:16px; align-items:start; }
-.pane-title { font-size:15px; display:flex; align-items:baseline; flex-wrap:wrap; gap:8px; }
+.pane-title { font-size:16px; font-weight:600; display:flex; align-items:baseline; flex-wrap:wrap; gap:8px; }
 .pane-title code, .output-status { font-size:13px; color:var(--text-secondary); overflow-wrap:anywhere; }
 .output-pane {
   background:var(--bg-card); color:var(--text-primary); padding:0 18px 18px;
@@ -1105,7 +1114,7 @@ function handleCall(tool: Tool) {
 .output-pane.running { border-top-color:var(--primary-color); }
 .response-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 12px; padding:14px 0; border-bottom:1px solid var(--border-subtle); }
 .response-heading h3 { min-width:0; }
-.response-heading time { font:12px var(--font-mono); color:var(--text-muted); }
+.response-heading time { font:400 13px/1.5 var(--font-sans); color:var(--text-muted); }
 .output-status { margin-top:18px; }
 .local-result { background:var(--bg-card); overflow-wrap:anywhere; }
 .local-result:not([open]) summary { margin-bottom:0; }
@@ -1115,15 +1124,16 @@ function handleCall(tool: Tool) {
 .local-result summary { cursor:pointer; }
 .output-pane.empty { align-self:stretch; display:flex; flex-direction:column; }
 .output-pane.empty .output-status { flex:1; display:grid; align-content:center; justify-items:center; gap:8px; padding:12px; text-align:center; margin:0; }
-.output-icon { font:20px var(--font-mono); color:var(--primary-color); }
+.output-icon { font:400 14px/1.5 var(--font-sans); color:var(--primary-color); }
 .local-result pre { background:var(--workspace-chip); padding:12px; border-radius:6px; font-family:var(--font-mono); }
 @media (min-width:900px) {
   .output-pane:not(.empty) { position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; scrollbar-gutter:stable; }
   .output-pane .result-payload-box { max-height:none; overflow:visible; }
 }
 @media (width < 900px) {
-  .tool-console { display:flex; flex-direction:column; align-items:stretch; }
+  .tool-console { display:flex; flex-direction:column; align-items:stretch; gap:10px; }
   .tool-list { display:contents; }
   .output-pane { min-height:0; }
 }
+.result-rpc-error, .error-list strong { font: 400 12.5px/1.5 var(--font-mono); }
 </style>

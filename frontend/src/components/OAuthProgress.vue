@@ -86,7 +86,7 @@ h2 { font-size: 18px; overflow-wrap: anywhere; }
 ol { display: grid; gap: 14px; list-style: none; margin: 20px 0; }
 li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
 .step-icon { display: inline-grid; place-items: center; width: 1em; height: 1em; flex: none; }
-.current .step-icon { font-size: 0; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; }
+.current .step-icon { -webkit-text-fill-color: transparent; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; }
 @media (prefers-reduced-motion: no-preference) {
   .current .step-icon { animation: spin 1s linear infinite; }
 }
@@ -98,7 +98,7 @@ li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
 small { margin-left: auto; font-variant-numeric: tabular-nums; }
 button { cursor: pointer; border: 1px solid var(--border-subtle); border-radius: 7px; padding: 7px 12px; background: var(--bg-card); color: var(--text-primary); }
 .help { padding: 12px 16px; background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: 10px; }
-.help h3 { color: var(--text-secondary); font-size: 14px; font-weight: 500; }
+.help h3 { color: var(--text-secondary); font-size: 18px; font-weight: 600; }
 .help-actions { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 6px; }
 .help-actions button { display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 0; padding: 2px 0; color: var(--primary-color); }
 .help-actions button:hover { text-decoration: underline; text-underline-offset: 3px; }

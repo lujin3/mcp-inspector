@@ -1,6 +1,7 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod log_reader;
 use mcp_core::{
     McpCallError, McpSession, PromptView, ResourceView, ServerRequestResponse, ToolView,
     oauth::{
@@ -46,13 +47,6 @@ impl CredentialReference {
             .filter(|value| !value.is_empty())
     }
 
-    fn slot(&self) -> Option<&str> {
-        self.0
-            .strip_prefix("keychain://mcp-inspector/")
-            .and_then(|value| value.split('/').nth(1))
-            .filter(|value| !value.is_empty() && !value.contains(['/', '?', '#']))
-    }
-
     fn belongs_to(&self, config_id: &str, slots: &[&str]) -> bool {
         let Some(value) = self.0.strip_prefix("keychain://mcp-inspector/") else {
             return false;
@@ -80,6 +74,7 @@ const CREDENTIAL_SLOTS: &[&str] = &["oauth-client-secret", "oauth-session"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CredentialBackendError {
+    #[cfg(test)]
     Unavailable,
     Rejected,
 }
@@ -267,6 +262,7 @@ impl CredentialStore {
         let username = format!("{config_id}/{slot}");
         let persisted = match self.backend.set(&username, value) {
             Ok(()) => true,
+            #[cfg(test)]
             Err(CredentialBackendError::Unavailable) => false,
             Err(CredentialBackendError::Rejected) => {
                 return Err("Credential store rejected the credential".to_string());
@@ -797,13 +793,16 @@ fn clear_credentials_after_close(
 
 /// Opens the backend log directory with the system file manager.
 #[command]
-async fn open_log_directory(app: tauri::AppHandle) -> Result<(), String> {
+async fn open_log_directory(app: tauri::AppHandle, day: Option<u64>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let dir = app
         .path()
         .app_log_dir()
         .map_err(|_| "Could not resolve log directory".to_string())?;
     fs::create_dir_all(&dir).map_err(|_| "Could not create log directory".to_string())?;
+    if let Some(file) = log_reader::selected_file(&dir, day).map_err(|_|"Could not locate log file")? {
+        return app.opener().reveal_item_in_dir(file).map_err(|_|"Could not reveal log file".to_string());
+    }
     app.opener()
         .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
         .map_err(|_| "Could not open log directory".to_string())
@@ -920,6 +919,7 @@ pub fn run() {
             call_tool,
             disconnect_mcp,
             respond_server_request,
+            log_reader::read_application_logs,
             open_log_directory
         ])
         .build(tauri::generate_context!())
@@ -1366,15 +1366,7 @@ async fn complete_desktop_oauth(
     if binding.is_expired_at(now_seconds()) {
         return Err("OAuth transaction expired".to_string());
     }
-    let callback =
-        Url::parse(&callback_url).map_err(|_| "OAuth callback was rejected".to_string())?;
-    let redirect =
-        Url::parse(&binding.redirect_uri).map_err(|_| "OAuth callback was rejected".to_string())?;
-    if callback.origin().ascii_serialization() != redirect.origin().ascii_serialization()
-        || callback.path() != redirect.path()
-    {
-        return Err("OAuth callback was rejected".to_string());
-    }
+    validate_callback_url(&callback_url, &binding.redirect_uri)?;
     exchanging.store(true, std::sync::atomic::Ordering::Release);
     let _ = app.emit("oauth-progress", (&transaction_id, "exchanging"));
     auth_session

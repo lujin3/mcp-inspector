@@ -2,12 +2,7 @@
   <header class="header" :class="{ 'workspace-topbar': props.context === 'inspector' }">
     <div class="header-inner">
       <div class="brand">
-        <div class="logo" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3 20 7.5v9L12 21l-8-4.5v-9L12 3Z"/>
-            <path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21"/>
-          </svg>
-        </div>
+        <img class="logo" src="/mcp-inspector-icon.png" alt="" />
         <div class="brand-text">
           <h1>MCP Inspector</h1>
         </div>
@@ -65,20 +60,15 @@ const context = computed(() => {
 .logo {
   width: 34px;
   height: 34px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--brand-ink);
-  background: var(--brand-fill);
-  border: 1px solid color-mix(in srgb, var(--primary-color) 45%, transparent);
+  display: block;
   border-radius: 9px;
   flex-shrink: 0;
 }
 
 .brand-text h1 {
   margin: 0;
-  font-size: 1.02rem;
-  font-weight: 800;
+  font-size: 18px;
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text-primary);
 }
@@ -86,8 +76,8 @@ const context = computed(() => {
 .page-context {
   margin: 0;
   color: var(--text-muted);
-  font-size: 12px;
-  font-family: var(--font-mono);
+  font-size: 13px;
+  font-family: var(--font-sans);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

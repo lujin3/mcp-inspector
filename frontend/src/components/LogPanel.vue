@@ -25,12 +25,13 @@ defineProps<{ logs: string[] }>();
   border-radius: 16px;
   padding: 16px;
   overflow-y: auto;
-  font-size: 0.9rem;
+  font-size: 12.5px;
   color: rgba(255, 255, 255, 0.85);
   display: flex;
   flex-direction: column;
   gap: 6px;
   border: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: var(--font-mono);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 

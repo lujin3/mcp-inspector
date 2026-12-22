@@ -84,30 +84,30 @@ function oauthClass(index: number) {
 
 <style scoped>
 .connection-view { max-width: 560px; margin: 0 auto; padding: 30px 20px; }
-.back { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; margin-bottom: 16px; font-size: 13px; }
+.back { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; margin-bottom: 16px; font-size: 14px; }
 .back:hover { color: var(--primary-color); }
 .connection-card { padding: 24px; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; }
-.connection-eyebrow { margin: 0 0 7px; color: var(--primary-color); font-size: 11px; font-weight: 800; letter-spacing: .11em; }
-.connection-title { margin: 0 0 7px; overflow-wrap: anywhere; font-size: 20px; letter-spacing: -.02em; }
-.target-url { overflow-wrap: anywhere; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
-.transport { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
+.connection-eyebrow { margin: 0 0 7px; color: var(--primary-color); font-size: 13px; font-weight: 400; letter-spacing: .11em; }
+.connection-title { margin: 0 0 7px; overflow-wrap: anywhere; font-size: 28px; letter-spacing: -.02em; font-weight: 700; }
+.target-url { overflow-wrap: anywhere; color: var(--text-secondary); font-family: var(--font-mono); font-size: 12.5px; }
+.transport { margin-top: 6px; color: var(--text-muted); font-size: 13px; }
 .progress { margin: 18px 0; padding: 12px 14px; border-radius: 9px; background: var(--panel-bg-subtle); color: var(--text-secondary); font-size: 13px; }
 .progress p { margin: 0; }
 .progress-rail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin: 0 0 18px; }
 .progress-rail p { grid-column: 1 / -1; margin: 0; }
-.progress-step { min-width: 0; padding-top: 7px; border-top: 2px solid var(--border-light); border-radius: 0; color: var(--text-dim); font-size: 10px; line-height: 1.35; padding: 7px 2px 0; }
-.progress-step.active { border-top-color: var(--warning); color: var(--warning); font-weight: 700; }
+.progress-step { min-width: 0; padding-top: 7px; border-top: 2px solid var(--border-light); border-radius: 0; color: var(--text-dim); font-size: 13px; line-height: 1.5; padding: 7px 2px 0; }
+.progress-step.active { border-top-color: var(--warning); color: var(--warning); font-weight: 400; }
 .progress-step.complete { border-top-color: var(--success); color: var(--success); }
 .progress-step.failed { border-top-color: var(--error); color: var(--error); }
 .header-form { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; padding: 16px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--input-bg); }
-.header-form h3 { margin: 0; font-size: 13px; }
-.header-form p { margin: 0; color: var(--text-muted); font-size: 12px; }
+.header-form h3 { margin: 0; font-size: 18px; }
+.header-form p { margin: 0; color: var(--text-muted); font-size: 13px; }
 .header-entry { display: flex; flex-direction: column; gap: 4px; }
-.header-entry label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+.header-entry label { color: var(--text-secondary); font-size: 12.5px; font-weight: 400; font-family: var(--font-mono); }
 .header-entry input { padding: 9px 11px; border: 1px solid var(--border-subtle); border-radius: 8px; color: var(--text-primary); background: var(--bg-card); }
-button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 13px; }
+button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 14px; }
 button:disabled { opacity: .48; cursor: not-allowed; }
-.primary { border-color: var(--primary-color); color: var(--on-primary); background: var(--primary-color); font-weight: 700; }
+.primary { border-color: var(--primary-color); color: var(--on-primary); background: var(--primary-color); font-weight: 600; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
 [role="alert"], .oauth-error { color: var(--error); }
 @media (max-width: 560px) {

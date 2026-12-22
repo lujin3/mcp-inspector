@@ -51,11 +51,12 @@ async function copyError() {
 defineExpose({ show });
 </script>
 <style scoped>
-.btn { cursor: pointer; border: 1px solid var(--border-subtle); border-radius: 9px; padding: 8px 14px; background: var(--bg-card); color: var(--text-primary); font-weight: 700; font-size: 13px; }
+.btn { cursor: pointer; border: 1px solid var(--border-subtle); border-radius: 9px; padding: 8px 14px; background: var(--bg-card); color: var(--text-primary); font-weight: 600; font-size: 14px; }
 .btn.primary { border-color: var(--primary-color); color: var(--on-primary); background: var(--primary-color); }
 .error-dialog { margin:auto; width:min(520px, calc(100% - 32px)); max-height:85vh; overflow:auto; padding:22px; border:1px solid var(--border-subtle); border-radius:14px; background:var(--bg-card); color:var(--text-primary); }
 .error-dialog::backdrop { background:rgba(15,23,42,.42); }
 .error-dialog pre { margin:12px 0; padding:12px; max-height:50vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--error-bg); color:var(--error); }
 .error-dialog [role=status] { margin-right:auto; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+pre { font: 400 12.5px/1.5 var(--font-mono); }
 </style>

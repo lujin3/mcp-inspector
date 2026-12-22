@@ -1,6 +1,6 @@
 [package]
 name = "mcp_inspector"
-version = "0.0.9"
+version = "1.0.0-beta.1"
 edition = "2024"
 description = "Tauri backend for the MCP Inspector"
 authors = ["lujin <lujin@example.com>"]

@@ -55,6 +55,32 @@ async function mountWorkspace(overrides: Record<string, unknown> = {}, resourceA
 }
 
 describe('InspectorWorkspace', () => {
+  it('copies the entire long URL and briefly replaces the icon with a check', async () => {
+    const url = 'https://alpha.test/mcp?org=' + 'a'.repeat(120) + 'b9a4';
+    await mountWorkspace({activeUrl:url});
+    expect(root.querySelector('.address-text')?.getAttribute('title')).toBe(url);
+    expect(root.querySelector('.address-end')?.textContent).toBe(url.slice(-6));
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{writeText} });
+    try {
+      root.querySelector<HTMLButtonElement>('.copy-address')!.click();
+      await Promise.resolve(); await nextTick();
+      expect(writeText).toHaveBeenCalledWith(url);
+      const feedback = root.querySelector('.address-field [role=status]')!;
+      expect(feedback.textContent).toBe('已复制');
+      expect(root.querySelector('.copy-address')?.textContent).toBe('✓');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(feedback.textContent).toBe('');
+      expect(root.querySelector('.copy-address')?.textContent).toBe('⧉');
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+      vi.useRealTimers();
+    }
+  });
+
   it('renders the workspace header hierarchy with server URL and connected badge', async () => {
     await mountWorkspace();
     expect(root.querySelector('.workspace-header h2')?.textContent).toBe('Alpha');
@@ -109,13 +135,15 @@ describe('InspectorWorkspace', () => {
     expect(root.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('shows the open-logs action only when the backend provides it', async () => {
-    await mountWorkspace();
-    expect([...root.querySelectorAll('button')].some((item) => item.textContent?.includes('打开日志'))).toBe(false);
-
-    const withLogs = await mountWorkspace({ canOpenLogs: true });
-    button('打开日志')!.click();
-    expect(withLogs.events.openLogs).toHaveBeenCalledOnce();
+  it('opens and closes the application log drawer even before connection', async () => {
+    await mountWorkspace({pending:true});
+    const trigger=button('日志')!;
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    trigger.click(); await nextTick();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('dialog')?.textContent).toContain('浏览器版无法读取');
+    root.querySelector<HTMLButtonElement>('[aria-label="关闭日志"]')!.click(); await nextTick();
+    expect(root.querySelector('dialog')).toBeNull();
   });
 
   it('passes active url and headers to resource, prompt and pagination panels', async () => {

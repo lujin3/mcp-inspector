@@ -3,25 +3,33 @@
     <header class="workspace-header">
       <button type="button" class="back" :title="pending ? '返回服务器列表' : '返回列表，保持连接'" @click="$emit('back')" aria-label="返回服务器列表">←<span class="sr-only"> 返回服务器列表</span></button>
       <div class="title-row">
-        <span class="server-avatar" aria-hidden="true">{{ Array.from(serverName.trim())[0] || '?' }}</span>
+        <ServerAvatar :name="serverName" />
         <h2>{{ serverName }}</h2>
         <span v-if="!pending" class="connected-badge">已连接</span>
       </div>
       <dl class="workspace-meta">
-        <div class="address-field"><dt>地址</dt><dd><code :title="activeUrl">{{ activeUrl }}</code></dd><button type="button" class="copy-address" aria-label="复制服务器地址" :title="copyMessage || '复制服务器地址'" @click="copyAddress">⧉</button></div>
-        <div v-if="serverInfo?.name"><dt>服务端</dt><dd>{{ serverInfo.name }}</dd></div>
-        <div v-if="protocolVersion"><dt>协议</dt><dd><code>MCP {{ protocolVersion }}</code></dd></div>
+        <div class="address-field" :title="activeUrl">
+          <dt>地址</dt>
+          <dd><code class="address-text" :title="activeUrl"><span class="address-start">{{ addressStart }}</span><span class="address-end">{{ addressEnd }}</span></code></dd>
+          <button type="button" class="copy-address" :class="{ copied: copyMessage === copiedText }" aria-label="复制服务器地址" :title="copyMessage || '复制服务器地址'" @click="copyAddress">{{ copyMessage === copiedText ? '✓' : '⧉' }}</button>
+          <span role="status" :class="!copyMessage || copyMessage === copiedText ? 'sr-only' : 'copy-failed'">{{ copyMessage }}</span>
+        </div>
+        <div v-if="serverInfo?.name" class="server-field"><dt>服务端</dt><dd :title="String(serverInfo.name)">{{ serverInfo.name }}</dd></div>
+        <div v-if="protocolVersion" class="protocol-field"><dt>协议</dt><dd><code>MCP {{ protocolVersion }}</code></dd></div>
       </dl>
-      <span class="sr-only" role="status">{{ copyMessage }}</span>
       <div class="workspace-actions">
+        <button type="button" class="log-trigger" aria-haspopup="dialog" :aria-expanded="logsOpen" @click="logsOpen=true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3 M5.5 7h5 M5.5 10h5"/></svg>日志
+        </button>
+        <span class="action-divider" aria-hidden="true"></span>
         <slot v-if="pending" name="pending-actions" />
         <template v-else>
-        <button type="button" :disabled="connecting" @click="$emit('reconnect')">重连</button>
-        <button v-if="canOpenLogs" type="button" @click="$emit('openLogs')">打开日志</button>
-        <button type="button" class="danger" @click="$emit('disconnect')">断开连接</button>
+        <button type="button" :disabled="connecting" @click="$emit('reconnect')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg>重连</button>
+        <button type="button" class="danger" @click="$emit('disconnect')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M7 5.5a8 8 0 1 0 10 0"/></svg>断开连接</button>
         </template>
       </div>
     </header>
+    <LogDrawer v-if="logsOpen" :key="serverId" :server-id="serverId" :desktop="!!canOpenLogs" @close="logsOpen=false" />
     <div v-if="!pending" class="tabs" role="tablist">
       <button v-for="tab in tabs" :key="tab.value" type="button" role="tab" :disabled="pending" :aria-selected="activeTab === tab.value" :class="{ active: activeTab === tab.value }" @click="$emit('tab', tab.value)">
         {{ tab.label }}<span v-if="tabCount(tab.value)" class="tab-count">{{ tabCount(tab.value) }}</span>
@@ -42,7 +50,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
+import ServerAvatar from './ServerAvatar.vue';
+import LogDrawer from './LogDrawer.vue';
 import ToolList from './ToolList.vue';
 import ResourcePanel from './ResourcePanel.vue';
 import PromptPanel from './PromptPanel.vue';
@@ -50,6 +60,7 @@ import type { HeaderPair, InspectorTab, ListErrors, Prompt, Resource, Tool, Tool
 import type { McpApiService } from '@/api/mcpApi';
 
 const props = defineProps<{
+  serverId?: string;
   pending?: boolean;
   serverName: string;
   activeUrl: string;
@@ -69,11 +80,27 @@ const props = defineProps<{
   activeTab: InspectorTab;
   connecting?: boolean;
 }>();
+// The start shrinks first, preserving both the origin and a recognizable suffix.
+const addressStart = computed(() => props.activeUrl.slice(0, -6));
+const addressEnd = computed(() => props.activeUrl.slice(-6));
+const logsOpen = ref(false);
+const copiedText = '已复制';
 const copyMessage = ref('');
+let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+let copyVersion = 0;
+onUnmounted(() => { copyVersion++; clearTimeout(feedbackTimer); });
+
 async function copyAddress() {
+  const version = ++copyVersion;
+  clearTimeout(feedbackTimer);
+  const report = (ok: boolean) => {
+    if (version !== copyVersion) return;
+    copyMessage.value = ok ? copiedText : '复制失败，请手动复制地址';
+    feedbackTimer = setTimeout(() => { copyMessage.value = ''; }, ok ? 2000 : 5000);
+  };
   try {
     await navigator.clipboard.writeText(props.activeUrl);
-    copyMessage.value = '地址已复制';
+    report(true);
   } catch {
     // Plain HTTP desktops may not expose the Clipboard API.
     const previousFocus = document.activeElement;
@@ -84,9 +111,9 @@ async function copyAddress() {
     document.body.appendChild(field);
     try {
       field.select();
-      copyMessage.value = document.execCommand('copy') ? '地址已复制' : '复制失败，请选择地址手动复制';
+      report(document.execCommand('copy'));
     } catch {
-      copyMessage.value = '复制失败，请选择地址手动复制';
+      report(false);
     } finally {
       field.remove();
       if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
@@ -100,7 +127,6 @@ defineEmits<{
   tab: [tab: InspectorTab];
   call: [payload: ToolCallPayload];
   loadMore: [];
-  openLogs: [];
 }>();
 const tabs: { value: InspectorTab; label: string }[] = [
   { value: 'tools', label: 'Tools' }, { value: 'resources', label: 'Resources' }, { value: 'prompts', label: 'Prompts' },
@@ -116,43 +142,58 @@ function tabCount(tab: InspectorTab) {
   display: grid;
   grid-template: "back title actions" auto "meta meta meta" auto / auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px 10px;
-  padding: 20px 24px;
+  gap: 10px;
+  padding: 16px 20px;
   background: linear-gradient(135deg, var(--primary-soft), var(--bg-card) 45%);
   border-radius: 16px;
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border-subtle);
 }
-.back { grid-area: back; justify-self: start; border: 0; background: transparent; color: var(--text-secondary); font-size: 13px; padding: 4px 8px; font-size: 19px; }
+.back { grid-area: back; justify-self: start; border: 0; background: transparent; color: var(--text-secondary); padding: 4px 8px 4px 0; font-size: 14px; }
 .back:hover:not(:disabled) { color: var(--primary-color); background: transparent; }
 .title-row { grid-area: title; min-width: 0; display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
-.title-row h2 { margin: 0; overflow-wrap: anywhere; font-size: 20px; line-height: 1.25; font-weight: 600; }
-.server-avatar { flex:none; display:grid; place-items:center; width:44px; height:44px; border-radius:13px; background:var(--primary-gradient); color:var(--on-primary); font-size:20px; font-weight:700; }
-.connected-badge { display:inline-flex; align-items:center; gap:9px; padding:4px 11px; border-radius:var(--radius-full); background:var(--success-bg); color:var(--success); font-size:12px; font-weight:700; }
+.title-row h2 { margin: 0; overflow-wrap: anywhere; font-size: 20px; line-height: 1.3; font-weight: 600; }
+.connected-badge { display:inline-flex; align-items:center; gap:9px; padding:4px 11px; border-radius:var(--radius-full); background:var(--success-bg); color:var(--success); font-size:13px; font-weight:400; }
 .connected-badge::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--status-dot); box-shadow:0 0 0 3px color-mix(in srgb,var(--status-dot) 20%,transparent); }
-.workspace-meta { grid-area: meta; min-width: 0; margin: 0; display: flex; flex-wrap: wrap; align-items:center; gap: 3px 10px; color: var(--text-secondary); font-size: 13px; }
+.workspace-meta { grid-area: meta; min-width: 0; margin: 0; display: flex; flex-wrap: nowrap; align-items:center; gap: 8px; color: var(--text-secondary); font-size: 13px; }
 .workspace-meta > div { display: flex; gap: 10px; min-width: 0; max-width: 100%; }
 .workspace-meta > div { align-items:center; padding:3px 8px; background:var(--workspace-chip); border-radius:6px; }
-.copy-address { padding:2px 5px; background:transparent; border:0; }
+.workspace-meta .address-field { max-width:min(560px, 100%); gap:4px; }
+.protocol-field code { font-family: var(--font-mono); }
+.address-text { display:flex; white-space:nowrap; min-width:0; }
+.address-start, .server-field dd { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.address-end, .copy-address, .protocol-field { flex:none; white-space:nowrap; }
+.copy-address { width:24px; padding:2px 0; background:transparent; border:0; }
+.copy-address.copied { color:var(--success); }
+.copy-failed { color:var(--error); font-size:13px; }
+@media (width < 900px) { .workspace-meta { flex-wrap:wrap; } }
 .workspace-meta dt, .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .workspace-meta dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--text-primary); }
 .workspace-actions { grid-area: actions; display: flex; gap: 8px; flex-wrap: wrap; }
-button, .workspace-actions :slotted(button) { padding: 7px 13px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 13px; font-weight: 600; }
+button, .workspace-actions :slotted(button) { padding: 7px 13px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-card); color: var(--text-primary); cursor: pointer; font-size: 14px; font-weight: 600; }
 button:hover:not(:disabled) { border-color: var(--border-light); background: var(--bg-card-hover); }
-.danger { color: var(--error); background:var(--error-bg); border-color:var(--danger-border); }
+.danger { color: var(--error); background:var(--bg-card); border-color:var(--danger-border); }
 .danger:hover:not(:disabled) { background: var(--error-bg); }
 .tabs { display:flex; width:fit-content; max-width:100%; gap:3px; margin-top:14px; padding:4px; border-radius:10px; background:var(--workspace-tabs); }
 .tabs button { border:0; border-radius:7px; padding:6px 12px; background:transparent; color:var(--text-secondary); }
 .tabs button.active { background:var(--bg-card); color:var(--primary-color); box-shadow:var(--shadow-sm); }
-.tab-count { display: inline-block; min-width: 19px; margin-left: 6px; padding: 2px 5px; border-radius: 5px; color: var(--text-dim); background: var(--badge-bg); font-family: var(--font-mono); font-size: 10px; }
-.tabs button.active .tab-count { color: var(--primary-color); }
+.tab-count { font-weight: 400; display: inline-block; min-width: 19px; margin-left: 6px; padding: 2px 5px; border-radius: 5px; color: var(--text-dim); background: var(--badge-bg); font-family: var(--font-sans); font-size: 13px; }
+.tabs button.active .tab-count { font-weight: 400; color: var(--primary-color); }
 .tab-body { min-height: 260px; padding-top: 12px; }
 
 @media (max-width: 640px) {
   .inspector-workspace, .pending-workspace { padding: 18px 16px 40px; }
-  .workspace-header { grid-template: "back title" auto "meta meta" auto "actions actions" auto / auto minmax(0, 1fr); gap: 5px 8px; }
+  .workspace-header { grid-template: "back title" auto "meta meta" auto "actions actions" auto / auto minmax(0, 1fr); gap: 10px 8px; }
   .tabs { overflow-x: auto; }
   .tabs button { flex: 0 0 auto; }
 
 }
+.workspace-actions button, .workspace-actions :slotted(button) { height:36px; display:inline-flex; align-items:center; justify-content:center; gap:6px; border-radius:8px; font-size:14px; font-weight:600; }
+.workspace-actions svg { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+.workspace-actions button:focus-visible, .workspace-actions :slotted(button:focus-visible) { outline:2px solid var(--primary-color); outline-offset:2px; }
+.workspace-actions button:disabled, .workspace-actions :slotted(button:disabled) { opacity:.5; cursor:not-allowed; }
+.log-trigger { display:inline-flex; align-items:center; gap:6px; border:0; background:transparent; color:var(--workspace-action-ink); }
+.log-trigger:not([aria-expanded=true]):hover:not(:disabled) { background:var(--workspace-chip); border-color:transparent; }
+.log-trigger[aria-expanded=true] { background:var(--primary-soft); color:var(--primary-color); }
+.action-divider { align-self:center; height:20px; width:1px; background:var(--border-subtle); }
 </style>
