@@ -236,6 +236,26 @@ describe('createConnectionSession', () => {
     expect(session.connectionStatus.value).toBe('connected');
   });
 
+  it('records list failures so the workspace can surface them', async () => {
+    const api = {
+      connect: vi.fn(async (url: string, headers: { name: string; value: string }[]) => ({ connected: true, url, headers, protocol_version: '2026-07-28', capabilities: { tools: {} }, server_info: null, client_info: { name: 'mcp-inspector', version: '0.0.9' } })),
+      listTools: vi.fn(async () => { throw new Error('connection: discover failed with tool listing error'); }),
+      listResources: vi.fn(async () => [{ uri: 'res://one', name: 'One' }]),
+      listPrompts: vi.fn(async () => []),
+      callTool: vi.fn(async () => ({})),
+      disconnect: vi.fn(async () => {}),
+    };
+    const session = createConnectionSession({ api, storage: createMemoryStorage(), now: () => 1, runningInTauri: true });
+    session.serverUrl.value = 'http://x.example/mcp';
+
+    await session.connectToServer();
+
+    expect(session.tools.value).toEqual([]);
+    expect(session.listErrors.value.tools).toContain('discover failed with tool listing error');
+    expect(session.listErrors.value.resources).toBeNull();
+    expect(session.listErrors.value.prompts).toBeNull();
+  });
+
   it('removes credentials from legacy URLs while preserving safe connection details', () => {
     const storage = createMemoryStorage();
     storage.setItem('mcp-connection-history', JSON.stringify([{

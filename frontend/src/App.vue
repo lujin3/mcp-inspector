@@ -27,7 +27,7 @@
         :server-name="pendingConfig.name" :active-url="pendingConfig.url" :active-headers="[]"
         :protocol-version="null" :server-info="null" :tools="[]" :resources="[]" :prompts="[]"
         :resource-inspector="resourceInspector" :prompt-api="mcpApi" :prompts-next-cursor="null"
-        :tool-results="[]" :calling-tools="callingTools" :active-tab="activeTab"
+        :tool-results="[]" :calling-tools="callingTools" :list-errors="emptyListErrors" :active-tab="activeTab"
         @back="backFromConnection">
         <template #pending-actions>
           <button type="button" :disabled="busy" @click="grantRejected && oauthOwner === pendingConfig.id ? retryProgress(true) : connectWithHeaders(connectionHeaders)">重试连接</button>
@@ -62,6 +62,7 @@
         :prompts-next-cursor="promptsNextCursor"
         :tool-results="toolResults"
         :calling-tools="callingTools"
+        :list-errors="listErrors"
         :active-tab="activeTab"
         :connecting="isConnecting"
         @back="view = 'home'"
@@ -99,6 +100,7 @@ import type { ConnectionConfigSummary, ConnectionStatus, HeaderPair } from '@/ty
 interface HomeDraft { id?: string; name: string; url: string; headers: HeaderPair[] }
 
 const runningInTauri = isRunningInTauri();
+const emptyListErrors = { tools: null, resources: null, prompts: null } as const;
 const view = ref<'home' | 'connection' | 'inspector'>('home');
 const pendingId = ref<string | null>(null);
 const connectionHeaders = ref<HeaderPair[]>([]);
@@ -115,7 +117,7 @@ const {
   serverUrl, headerInputs, connectionStatus, activeBinding, isConnecting, lastConnectionError,
   negotiatedProtocolVersion, serverCapabilities, serverInfo, clientInfo, sessionId,
   dispose, tools, resources, resourceInspector,
-  prompts, promptsNextCursor, loadMorePrompts, toolResults,
+  prompts, promptsNextCursor, listErrors, loadMorePrompts, toolResults,
   callingTools, activeTab, connectionConfigs, selectedConfigId, configNameInput, editDraft,
   loadHistory, saveConfig, editConfig, selectConfig, deleteConfig, connectToServer,
   switchConfig, disconnect, handleCallTool, addHeaderRow, removeHeaderRow,

@@ -28,6 +28,11 @@
     </div>
     <div class="tab-body">
       <slot v-if="pending" />
+      <template v-if="!pending">
+        <p v-if="activeTab === 'tools' && !tools.length && listErrors.tools" class="list-error" role="alert">工具列表加载失败：{{ listErrors.tools }}</p>
+        <p v-if="activeTab === 'resources' && !resources.length && listErrors.resources" class="list-error" role="alert">资源列表加载失败：{{ listErrors.resources }}</p>
+        <p v-if="activeTab === 'prompts' && !prompts.length && listErrors.prompts" class="list-error" role="alert">提示词列表加载失败：{{ listErrors.prompts }}</p>
+      </template>
       <ToolList v-if="!pending" v-show="activeTab === 'tools'" :tools="tools" :callingTools="callingTools" :results="toolResults" @call="$emit('call', $event)" />
       <ResourcePanel v-if="!pending && activeTab === 'resources'" :resources="resources" :inspector="resourceInspector" />
       <PromptPanel v-else-if="!pending && activeTab === 'prompts'" :prompts="prompts" :api="promptApi" :url="activeUrl" :headers="activeHeaders" :next-cursor="promptsNextCursor" @load-more="$emit('loadMore')" />
@@ -40,7 +45,7 @@ import { ref } from 'vue';
 import ToolList from './ToolList.vue';
 import ResourcePanel from './ResourcePanel.vue';
 import PromptPanel from './PromptPanel.vue';
-import type { HeaderPair, InspectorTab, Prompt, Resource, Tool, ToolCallPayload, ToolResultEntry } from '@/types';
+import type { HeaderPair, InspectorTab, ListErrors, Prompt, Resource, Tool, ToolCallPayload, ToolResultEntry } from '@/types';
 import type { McpApiService } from '@/api/mcpApi';
 
 const props = defineProps<{
@@ -58,6 +63,7 @@ const props = defineProps<{
   promptsNextCursor: string | null;
   toolResults: ToolResultEntry[];
   callingTools: Set<string>;
+  listErrors: ListErrors;
   activeTab: InspectorTab;
   connecting?: boolean;
 }>();

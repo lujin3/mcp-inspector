@@ -34,6 +34,7 @@ async function mountWorkspace(overrides: Record<string, unknown> = {}, resourceA
     resources: [] as Resource[], resourceInspector: inspector,
     prompts: [{ name: 'greet', description: 'Greeting prompt' }],
     promptApi, promptsNextCursor: 'next-page', toolResults: [], callingTools: new Set<string>(),
+    listErrors: { tools: null, resources: null, prompts: null },
     activeTab: 'tools' as 'tools' | 'resources' | 'prompts',
     connecting: false,
     ...overrides,
@@ -93,6 +94,19 @@ describe('InspectorWorkspace', () => {
     button('Tools')!.click(); button('Resources')!.click(); await nextTick();
     expect(state.activeTab).toBe('resources');
     expect(events.tab).toHaveBeenCalledWith('resources');
+  });
+
+  it('surfaces a list load error in the empty tab but not next to a loaded list', async () => {
+    await mountWorkspace({
+      tools: [],
+      listErrors: { tools: 'boom', resources: null, prompts: null },
+    });
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('工具列表加载失败：boom');
+
+    await mountWorkspace({
+      listErrors: { tools: 'boom', resources: null, prompts: null },
+    });
+    expect(root.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('passes active url and headers to resource, prompt and pagination panels', async () => {

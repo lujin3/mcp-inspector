@@ -159,6 +159,13 @@ export interface ToolCallPayload {
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 export type InspectorTab = 'tools' | 'resources' | 'prompts';
 
+/** Formatted load error per catalog tab, or null when the last load succeeded. */
+export interface ListErrors {
+  tools: string | null;
+  resources: string | null;
+  prompts: string | null;
+}
+
 export interface ToolContentBlock {
   type: string;
   text?: string;

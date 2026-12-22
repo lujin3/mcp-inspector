@@ -191,6 +191,8 @@ code, pre, .mono { font-family: var(--font-mono); }
 @keyframes shimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
 @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
 
+.list-error { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--error); border-radius: 8px; background: var(--error-bg); color: var(--error); font-size: 13px; overflow-wrap: anywhere; }
+
 .animate-fadeIn { animation: fadeIn var(--transition-normal) ease-out; }
 .animate-slideUp { animation: slideUp var(--transition-normal) ease-out; }
 .animate-pulse { animation: pulse 2s ease-in-out infinite; }

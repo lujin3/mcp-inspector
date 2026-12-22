@@ -6,6 +6,7 @@ import type {
   ConnectionStatus,
   HeaderPair,
   InspectorTab,
+  ListErrors,
   Prompt,
   PromptPage,
   Resource,
@@ -232,6 +233,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
   const resourceInspector = createResourceInspector(api, resources);
   const prompts = ref<Prompt[]>([]);
   const promptsNextCursor = ref<string | null>(null);
+  const listErrors = ref<ListErrors>({ tools: null, resources: null, prompts: null });
   const toolResults = ref<ToolResultEntry[]>([]);
   const callingTools = ref(new Set<string>());
   const sessionId = ref<string | null>(null);
@@ -465,6 +467,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     } catch (err) {
       if (generation !== sessionGeneration) return;
       tools.value = [];
+      listErrors.value.tools = formatError(err, runningInTauri);
     }
     if (generation !== sessionGeneration) return;
     if (!api.listResourcesPage) {
@@ -474,6 +477,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       } catch (err) {
         if (generation !== sessionGeneration) return;
         resources.value = [];
+        listErrors.value.resources = formatError(err, runningInTauri);
       }
     }
     try {
@@ -494,6 +498,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       if (generation !== sessionGeneration) return;
       prompts.value = [];
       promptsNextCursor.value = null;
+      listErrors.value.prompts = formatError(err, runningInTauri);
     }
   }
 
@@ -515,6 +520,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       resources.value = [];
       prompts.value = [];
       promptsNextCursor.value = null;
+      listErrors.value = { tools: null, resources: null, prompts: null };
       negotiatedProtocolVersion.value = null;
       serverCapabilities.value = null;
       serverInfo.value = null;
@@ -582,6 +588,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     resources.value = [];
     prompts.value = [];
     promptsNextCursor.value = null;
+    listErrors.value = { tools: null, resources: null, prompts: null };
     toolResults.value = [];
     callingTools.value.clear();
     lastConnectSummary.value = '';
@@ -614,6 +621,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     resources.value = [];
     prompts.value = [];
     promptsNextCursor.value = null;
+    listErrors.value = { tools: null, resources: null, prompts: null };
     toolResults.value = [];
     lastConnectSummary.value = '';
     negotiatedProtocolVersion.value = null;
@@ -638,9 +646,10 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
       const known = new Set(prompts.value.map((prompt) => prompt.name));
       prompts.value = [...prompts.value, ...page.prompts.filter((prompt) => !known.has(prompt.name))];
       promptsNextCursor.value = page.nextCursor;
-    } catch {
-      // Late or failed pagination: the list stays as-is; the error has no
-      // dedicated UI surface (the activity log it used to write is gone).
+    } catch (err) {
+      // Failed pagination keeps the loaded list; the formatted error is
+      // recorded for diagnosis but only surfaces when the list is empty.
+      if (generation === sessionGeneration) listErrors.value.prompts = formatError(err, runningInTauri);
     }
   }
 
@@ -703,6 +712,7 @@ export function createConnectionSession(options: ConnectionSessionOptions = {}) 
     resourceInspector,
     prompts,
     promptsNextCursor,
+    listErrors,
     loadMorePrompts,
     toolResults,
     callingTools,
