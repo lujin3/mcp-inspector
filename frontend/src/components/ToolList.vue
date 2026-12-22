@@ -1,20 +1,19 @@
 <template>
-  <div class="tool-list">
+  <div class="tool-console">
+    <section class="tool-list" aria-label="工具与参数">
+    <h3 class="pane-title">工具与参数</h3>
     <!-- Empty State -->
     <div v-if="tools.length === 0" class="empty-state">
-      <div class="empty-icon">
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
-        </svg>
-      </div>
+      <div class="empty-mark" aria-hidden="true">⌕</div>
       <h3>暂无可用工具</h3>
       <p>连接 MCP 服务器后，工具列表将显示在这里</p>
     </div>
 
     <!-- Tool Cards -->
-    <article 
-      v-for="tool in tools" 
-      :key="tool.name" 
+    <article
+      v-for="(tool, index) in tools"
+      :style="{ order: index * 2 + 2 }"
+      :key="tool.name"
       class="tool-card"
       :class="{ 'expanded': expandedTool === tool.name }"
     >
@@ -22,12 +21,19 @@
       <div class="tool-header" @click="toggleTool(tool.name)">
         <div class="tool-info">
           <div class="tool-icon">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <img
+              v-if="toolIcon(tool)"
+              class="tool-icon-image"
+              :src="toolIcon(tool)"
+              :alt="`${tool.title || tool.name} 图标`"
+              referrerpolicy="no-referrer"
+            />
+            <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
             </svg>
           </div>
           <div class="tool-meta">
-            <h3>{{ tool.title || tool.name }}</h3>
+            <h3 :title="tool.title || tool.name"><template v-for="(part, i) in (tool.title || tool.name).split('_')" :key="i"><template v-if="i">_<wbr></template>{{ part }}</template></h3>
             <p v-if="tool.description && expandedTool !== tool.name" class="tool-desc-preview">{{ tool.description }}</p>
           </div>
         </div>
@@ -35,7 +41,7 @@
           <span class="fields-count" v-if="fields(tool).length">
             {{ fields(tool).length }} 参数
           </span>
-          <button class="expand-btn" :class="{ 'rotated': expandedTool === tool.name }">
+          <button type="button" :aria-expanded="expandedTool === tool.name" :aria-label="tool.title || tool.name" class="expand-btn" :class="{ 'rotated': expandedTool === tool.name }">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="6 9 12 15 18 9"/>
             </svg>
@@ -61,14 +67,11 @@
           <div class="fields-grid">
             <div class="schema-field" v-for="field in fields(tool)" :key="field">
               <div class="field-header">
-                <div class="field-info">
-                  <span class="field-name">{{ field }}</span>
-                  <span v-if="isRequired(tool, field)" class="required-badge">必填</span>
-                </div>
+                <span class="field-name">{{ field }}<span v-if="isRequired(tool, field)" class="required-mark" aria-label="必填" title="必填">*</span></span>
                 <span v-if="fieldType(tool, field)" class="field-type" :title="`调试: inputType=${getInputType(tool, field)}, schemaType=${fieldType(tool, field)}`">{{ fieldType(tool, field) }}</span>
               </div>
               <p v-if="fieldDescription(tool, field)" class="field-desc">{{ fieldDescription(tool, field) }}</p>
-              
+
               <!-- String Input -->
               <input
                 v-if="getInputType(tool, field) === 'text'"
@@ -79,7 +82,7 @@
                 :class="{ 'has-error': validationErrors[tool.name]?.[field] }"
                 @input="clearFieldError(tool.name, field)"
               />
-              
+
               <!-- Number Input -->
               <input
                 v-else-if="getInputType(tool, field) === 'number'"
@@ -93,12 +96,12 @@
                 :class="{ 'has-error': validationErrors[tool.name]?.[field] }"
                 @input="clearFieldError(tool.name, field)"
               />
-              
+
               <!-- Boolean Toggle -->
               <div v-else-if="getInputType(tool, field) === 'boolean'" class="toggle-wrapper">
                 <label class="toggle">
-                  <input 
-                    type="checkbox" 
+                  <input
+                    type="checkbox"
                     v-model="booleanEntry(tool)[field]"
                     @change="clearFieldError(tool.name, field)"
                   />
@@ -106,7 +109,7 @@
                 </label>
                 <span class="toggle-label">{{ booleanEntry(tool)[field] ? '是' : '否' }}</span>
               </div>
-              
+
               <!-- Enum Select -->
               <select
                 v-else-if="getInputType(tool, field) === 'select'"
@@ -116,15 +119,15 @@
                 @change="clearFieldError(tool.name, field)"
               >
                 <option value="" disabled>请选择...</option>
-                <option 
-                  v-for="option in getEnumOptions(tool, field)" 
-                  :key="option" 
+                <option
+                  v-for="option in getEnumOptions(tool, field)"
+                  :key="option"
                   :value="option"
                 >
                   {{ option }}
                 </option>
               </select>
-              
+
               <!-- Array/Object Textarea -->
               <textarea
                 v-else-if="getInputType(tool, field) === 'json'"
@@ -148,9 +151,9 @@
         </div>
 
         <!-- Run Button -->
-        <button 
-          class="run-button" 
-          type="button" 
+        <button
+          class="run-button"
+          type="button"
           @click.stop="handleCall(tool)"
           :disabled="callingTools.has(tool.name)"
         >
@@ -160,7 +163,7 @@
           </svg>
           {{ callingTools.has(tool.name) ? '执行中...' : '执行工具' }}
         </button>
-        
+
         <!-- Validation Error Summary -->
         <div v-if="validationErrors[tool.name] && Object.keys(validationErrors[tool.name]).length > 0" class="validation-summary">
           <div class="summary-header">
@@ -176,14 +179,25 @@
           </ul>
         </div>
 
+
+      </div>
+    </article>
+    </section>
+    <section class="output-pane" tabindex="0" :class="{ empty: !selectedResults.length, running: expandedTool && callingTools.has(expandedTool) }" aria-label="执行结果" :style="{ order: expandedTool ? tools.findIndex(t => t.name === expandedTool) * 2 + 3 : tools.length * 2 + 3 }">
+      <header class="response-heading">
+        <h3 class="pane-title">执行结果 <code v-if="expandedTool">{{ expandedTool }}</code></h3>
+      </header>
+      <p role="status" class="output-status" v-if="expandedTool && callingTools.has(expandedTool)">执行中…{{ selectedResults.length ? ' 以下为上次结果' : '' }}</p>
+      <p v-else-if="!selectedResults.length" class="output-status"><span class="output-icon" aria-hidden="true">{ }</span>{{ expandedTool ? '尚未执行' : '选择一个工具，执行后在这里查看结果。' }}</p>
         <!-- Local Tool Result -->
-        <div 
-          v-for="result in results.filter(r => r.toolName === tool.name)" 
+        <details
+          v-for="(result, index) in selectedResults"
+          :open="index === 0"
           :key="result.id"
-          class="local-result animate-fadeIn"
+          class="local-result"
           :class="result.status"
         >
-          <div class="result-header">
+          <summary class="result-header">
             <div class="result-status-title">
               <div class="result-status-pill" :class="result.status">
                 <svg v-if="result.status === 'success'" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
@@ -196,21 +210,21 @@
               </div>
             </div>
             <time class="result-time">{{ result.timestamp }}</time>
-          </div>
-          <p class="result-msg" v-if="result.message">{{ result.message }}</p>
-          <pre v-if="result.payload" class="result-payload-box">{{ result.payload }}</pre>
-        </div>
-      </div>
-    </article>
+          </summary>
+          <pre v-if="result.payload !== undefined" class="result-payload-box">{{ result.payload }}</pre>
+          <pre v-else-if="result.rpcError" class="result-rpc-error">{{ formatValue(result.rpcError) }}</pre>
+          <p v-else-if="result.status === 'error'" class="result-msg">{{ result.message }}</p>
+        </details>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue';
-import { marked } from 'marked';
+import { computed, reactive, ref } from 'vue';
 import type { Tool, ToolCallPayload, ToolResultEntry } from '@/types';
+import { renderSafeMarkdown } from '@/utils/markdown';
 
-const props = defineProps<{ 
+const props = defineProps<{
   tools: Tool[],
   callingTools: Set<string>,
   results: ToolResultEntry[]
@@ -227,11 +241,33 @@ const jsonErrors = reactive<Record<string, string | null>>({});
 const validationErrors = reactive<Record<string, Record<string, string>>>({});
 const expandedTool = ref<string | null>(null);
 
-function renderMarkdown(text: string) {
+const selectedResults = computed(() => props.results.filter(item => item.toolName === expandedTool.value));
+
+function renderMarkdown(text: string): string {
   try {
-    return marked.parse(text);
-  } catch (e) {
-    return text;
+    return renderSafeMarkdown(text);
+  } catch {
+    return '';
+  }
+}
+
+function toolIcon(tool: Tool): string | undefined {
+  const icon = tool.icons?.find((candidate) => candidate.mimeType?.startsWith('image/')) ?? tool.icons?.[0];
+  if (!icon || typeof icon.src !== 'string') return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(icon.src)) return icon.src;
+  try {
+    const parsed = new URL(icon.src, globalThis.location?.href);
+    return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatValue(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
   }
 }
 
@@ -309,6 +345,13 @@ function getEnumOptions(tool: Tool, field: string): string[] {
 function getPlaceholder(tool: Tool, field: string): string {
   const schema = propertySchema(tool, field);
   const type = normalizeType(schema?.type);
+  // Examples are display hints only; never initialize the submitted value from them.
+  if ((!type || type === 'string') && typeof schema?.description === 'string') {
+    const temporal = /(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|yyyy[-/]mm[-/]dd)(?:[T ](?:\d{1,2}:\d{2}|hh:mm)(?::(?:\d{2}|ss))?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?|\b(?:\d{1,2}:\d{2}(?::\d{2})?|hh:mm(?::ss)?)\b/i;
+    const example = schema.description.match(/(?:例如|示例|比如|例[:：]|for example|e\.g\.|example)\s*[:：]?\s*[`"'“]?([^\n；;]+)/i);
+    const hint = example?.[1].match(temporal) ?? schema.description.match(temporal);
+    if (hint) return hint[0];
+  }
   if (schema?.default !== undefined) return `默认: ${JSON.stringify(schema.default)}`;
   switch (type) {
     case 'number':
@@ -348,18 +391,16 @@ function booleanEntry(tool: Tool): Record<string, boolean> {
 function coerceValue(raw: any, schema?: Record<string, any>): unknown {
   // 确保 raw 是字符串类型,避免 .trim() 错误
   if (raw === null || raw === undefined) return undefined;
-  
+
   // 如果已经是数字类型,直接返回(来自 v-model 的数字)
   if (typeof raw === 'number') {
-    console.log('coerceValue: 接收到数字类型', raw);
     return raw;
   }
-  
+
   // 转换为字符串
   const rawStr = String(raw);
   const trimmed = rawStr.trim();
-  console.log('coerceValue: raw=', raw, 'trimmed=', trimmed, 'schema.type=', schema?.type);
-  
+
   if (!trimmed) return undefined;
   const type = normalizeType(schema?.type);
   if (!type) return trimmed;
@@ -400,11 +441,11 @@ function buildPayload(tool: Tool): Record<string, unknown> | undefined {
       return undefined;
     }
   }
-  
+
   const stringValues = schemaEntry(tool);
   const boolValues = booleanEntry(tool);
   const payload: Record<string, unknown> = {};
-  
+
   fieldList.forEach((field) => {
     const inputType = getInputType(tool, field);
     const schema = propertySchema(tool, field);
@@ -422,69 +463,44 @@ function buildPayload(tool: Tool): Record<string, unknown> | undefined {
       }
     }
   });
-  
+
   return Object.keys(payload).length === 0 ? undefined : payload;
 }
 
 function handleCall(tool: Tool) {
-  console.log('=== handleCall 开始 ===');
-  console.log('工具名称:', tool.name);
-  
   if (!validationErrors[tool.name]) validationErrors[tool.name] = {};
   else Object.keys(validationErrors[tool.name]).forEach(key => delete validationErrors[tool.name][key]);
   jsonErrors[tool.name] = null;
 
   const fieldList = fields(tool);
-  console.log('参数列表:', fieldList);
   let hasError = false;
 
   if (fieldList.length > 0) {
     const stringValues = schemaEntry(tool);
     const boolValues = booleanEntry(tool);
-    
-    console.log('当前参数值:', stringValues);
-    console.log('布尔参数值:', boolValues);
-    
+
     fieldList.forEach(field => {
       const inputType = getInputType(tool, field);
-      const fieldTypeStr = fieldType(tool, field);
-      const isReq = isRequired(tool, field);
       const value = inputType === 'boolean' ? boolValues[field] : stringValues[field];
-      
-      console.log(`参数 "${field}":`, {
-        inputType,
-        fieldType: fieldTypeStr,
-        required: isReq,
-        value,
-        valueType: typeof value
-      });
-      
+
       if (isRequired(tool, field)) {
-        
         // 对于 number 类型,使用更精确的验证
         if (inputType === 'number') {
           // 检查是否为空或无效
           if (value === undefined || value === null || value === '') {
-            console.log(`  ❌ 验证失败: 参数为空`);
             validationErrors[tool.name][field] = '此参数为必填项';
             hasError = true;
           } else if (typeof value === 'string') {
             // 检查字符串是否能转换为有效数字
             const numValue = Number(value.trim());
             if (!Number.isFinite(numValue)) {
-              console.log(`  ❌ 验证失败: 无法转换为数字, value="${value}", numValue=${numValue}`);
               validationErrors[tool.name][field] = '请输入有效的数字';
               hasError = true;
-            } else {
-              console.log(`  ✅ 验证通过: 数字值 ${numValue}`);
             }
           }
         } else if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
-          console.log(`  ❌ 验证失败: 参数为空`);
           validationErrors[tool.name][field] = '此参数为必填项';
           hasError = true;
-        } else {
-          console.log(`  ✅ 验证通过`);
         }
       }
     });
@@ -493,32 +509,26 @@ function handleCall(tool: Tool) {
     jsonErrors[tool.name] = null;
   }
 
-  console.log('验证结果 - hasError:', hasError);
-  console.log('验证错误:', validationErrors[tool.name]);
-
   if (hasError) {
-    console.log('❌ 由于验证错误,阻止执行');
     return;
   }
 
   const args = buildPayload(tool);
-  console.log('构建的参数:', args);
-  
+
   if (jsonErrors[tool.name]) {
-    console.log('❌ JSON 错误:', jsonErrors[tool.name]);
     return;
   }
-  
-  console.log('✅ 发送工具调用');
+
   emits('call', { name: tool.name, args });
 }
 </script>
 
 <style scoped>
 .tool-list {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .empty-state {
@@ -526,32 +536,34 @@ function handleCall(tool: Tool) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 48px 24px;
+  padding: 56px 24px;
   text-align: center;
   color: var(--text-muted);
 }
 
-.empty-icon {
-  width: 80px;
-  height: 80px;
-  background: rgba(139, 92, 246, 0.1);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 16px;
+.empty-mark {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--primary-color) 40%, transparent);
+  border-radius: 12px;
   color: var(--primary-color);
+  background: var(--badge-bg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  margin-bottom: 14px;
 }
 
 .empty-state h3 {
-  font-size: 1.1rem;
+  font-size: 18px;
   font-weight: 600;
   color: var(--text-secondary);
-  margin-bottom: 8px;
+  margin-bottom: 7px;
 }
 
 .empty-state p {
-  font-size: 0.9rem;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -560,30 +572,28 @@ function handleCall(tool: Tool) {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  transition: all var(--transition-normal);
+  transition: border-color var(--transition-fast);
 }
 
-.tool-card:hover {
-  border-color: var(--border-light);
-  box-shadow: var(--shadow-sm);
-}
+
 
 .tool-card.expanded {
-  border-color: rgba(139, 92, 246, 0.3);
-  box-shadow: var(--shadow-glow);
+  border-color: color-mix(in srgb, var(--primary-color) 40%, var(--border-subtle));
 }
 
+.tool-card:hover { border-color:var(--tool-hover-border); box-shadow:var(--shadow-sm); }
+
 .tool-header {
-  padding: 16px;
+  padding: 14px 16px;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  gap: 10px;
+  align-items: flex-start;
   cursor: pointer;
   transition: background var(--transition-fast);
 }
 
 .tool-header:hover {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--bg-card-hover);
 }
 
 .tool-info {
@@ -595,15 +605,23 @@ function handleCall(tool: Tool) {
 }
 
 .tool-icon {
-  width: 36px;
-  height: 36px;
-  background: var(--primary-gradient);
+  width: 34px;
+  height: 34px;
+  background: var(--badge-bg);
+  border: 1px solid color-mix(in srgb, var(--primary-color) 35%, transparent);
   border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
+  color: var(--primary-color);
   flex-shrink: 0;
+}
+
+.tool-icon-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: calc(var(--radius-sm) - 1px);
 }
 
 .tool-meta {
@@ -612,26 +630,35 @@ function handleCall(tool: Tool) {
 }
 
 .tool-meta h3 {
-  font-size: 0.95rem;
-  font-weight: 600;
+  font: 600 14px/1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   margin: 0 0 4px;
   color: var(--text-primary);
 }
 
+.tool-card.expanded .tool-meta h3 {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
 .tool-desc-preview {
-  font-size: 0.82rem;
+  font-size: 13px;
   color: var(--text-muted);
   margin: 0;
-  line-height: 1.4;
+  line-height: 1.6;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 400px;
 }
 
 .markdown-description {
   margin-top: 12px;
-  font-size: 0.88rem;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--text-secondary);
   border-bottom: 1px dashed var(--border-subtle);
@@ -639,65 +666,68 @@ function handleCall(tool: Tool) {
   max-height: 300px;
   overflow-y: auto;
   overflow-x: hidden;
-  word-break: break-word; /* Prevent long words form overflowing */
+  word-break: break-word;
   overflow-wrap: break-word;
-  /* Custom scrollbar for description area */
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb-bg) var(--scrollbar-track-bg);
 }
 
 .markdown-description :deep(p) { margin: 8px 0; }
-.markdown-description :deep(code) { 
-  background: rgba(0, 0, 0, 0.06);
+.markdown-description :deep(code) {
+  background: var(--badge-bg);
   color: var(--primary-color);
   padding: 2px 5px;
   border-radius: 4px;
-  font-family: var(--font-mono);
-  font-size: 0.85em;
-  font-weight: 500;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 400;
 }
 .markdown-description :deep(pre) {
-  background: #f1f5f9; /* Slate 100 - consistent light gray */
+  background: var(--input-bg);
   border: 1px solid var(--border-subtle);
   padding: 12px;
   border-radius: 8px;
-  overflow-x: auto; /* Allow scrolling if absolutely necessary */
+  overflow-x: auto;
   overflow-y: hidden;
   margin: 12px 0;
-  white-space: pre-wrap; /* Force text wrapping */
-  word-wrap: break-word; /* legacy support */
-  width: 100%; /* Constrain width */
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  width: 100%;
 }
 .markdown-description :deep(ul), .markdown-description :deep(ol) {
   padding-left: 20px;
   margin: 8px 0;
 }
 .markdown-description :deep(li) { margin: 4px 0; }
-.markdown-description :deep(strong) { 
-  color: var(--text-primary); 
-  font-weight: 600;
+.markdown-description :deep(strong) {
+  color: var(--text-primary);
+  font-weight: 700;
 }
 
 .tool-actions {
   display: flex;
-  align-items: center;
+  flex-shrink: 0;
+  align-items: flex-start;
   gap: 10px;
 }
 
 .fields-count {
-  font-size: 0.75rem;
-  padding: 4px 10px;
-  background: rgba(139, 92, 246, 0.15);
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 3px 10px;
+  background: var(--badge-bg);
   color: var(--primary-color);
   border-radius: var(--radius-full);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .expand-btn {
+  flex-shrink: 0;
   width: 28px;
   height: 28px;
-  background: rgba(255, 255, 255, 0.05);
-  border: none;
+  background: transparent;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   cursor: pointer;
@@ -708,7 +738,7 @@ function handleCall(tool: Tool) {
 }
 
 .expand-btn:hover {
-  background: var(--badge-bg);
+  background: var(--bg-card-hover);
   color: var(--text-primary);
 }
 
@@ -719,15 +749,14 @@ function handleCall(tool: Tool) {
 .tool-body {
   padding: 0 16px 16px;
   border-top: 1px solid var(--border-subtle);
-  animation: slideUp var(--transition-normal) ease-out;
 }
 
 .input-label {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.8rem;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 400;
   color: var(--text-muted);
   margin: 16px 0 10px;
 }
@@ -743,27 +772,26 @@ function handleCall(tool: Tool) {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   color: var(--text-primary);
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.85rem;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
   resize: vertical;
   min-height: 100px;
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  transition: border-color var(--transition-fast);
 }
 
 .json-textarea.small {
   min-height: 70px;
-  font-size: 0.8rem;
+  font-size: 12.5px;
 }
 
 .json-textarea:focus {
   outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.15);
 }
 
 .json-textarea.has-error {
   border-color: var(--error);
-  background: rgba(239, 68, 68, 0.05);
+  background: var(--error-bg);
 }
 
 .field-error {
@@ -771,9 +799,9 @@ function handleCall(tool: Tool) {
   align-items: center;
   gap: 4px;
   margin-top: 6px;
-  font-size: 0.75rem;
+  font-size: 13px;
   color: var(--error);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .fields-grid {
@@ -782,53 +810,45 @@ function handleCall(tool: Tool) {
 }
 
 .schema-field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .field-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.field-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .field-name {
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--text-secondary);
+  font: 600 13px/1.5 var(--font-mono);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
-.required-badge {
-  font-size: 0.65rem;
-  padding: 2px 6px;
-  background: rgba(239, 68, 68, 0.15);
+.required-mark {
   color: var(--error);
-  border-radius: var(--radius-full);
-  font-weight: 600;
+  margin-left: 2px;
 }
 
 .field-type {
-  font-size: 0.7rem;
+  font-size: 13px;
   padding: 2px 8px;
-  background: rgba(6, 182, 212, 0.15);
-  color: var(--accent-color);
+  background: var(--badge-bg);
+  color: var(--text-muted);
   border-radius: var(--radius-full);
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-sans);
 }
 
+.schema-field > :not(:first-child, .field-desc) { margin-top: 6px; }
+
 .field-desc {
-  font-size: 0.78rem;
-  color: var(--text-dim);
-  margin: 0 0 4px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin: 4px 0 0;
+  line-height: 1.5;
 }
 
 .field-input {
@@ -838,8 +858,8 @@ function handleCall(tool: Tool) {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   color: var(--text-primary);
-  font-size: 0.9rem;
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  font-size: 14px;
+  transition: border-color var(--transition-fast);
 }
 
 .field-input:focus {
@@ -849,7 +869,7 @@ function handleCall(tool: Tool) {
 
 .field-input.has-error {
   border-color: var(--error);
-  background: rgba(239, 68, 68, 0.05);
+  background: var(--error-bg);
 }
 
 .field-select {
@@ -859,10 +879,10 @@ function handleCall(tool: Tool) {
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: 14px;
   cursor: pointer;
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23829398' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 12px center;
   padding-right: 36px;
@@ -912,7 +932,7 @@ function handleCall(tool: Tool) {
 }
 
 .toggle input:checked + .toggle-slider {
-  background: rgba(139, 92, 246, 0.3);
+  background: var(--badge-bg);
   border-color: var(--primary-color);
 }
 
@@ -925,33 +945,31 @@ function handleCall(tool: Tool) {
   width: 100%;
   margin-top: 16px;
   padding: 12px 20px;
-  background: var(--primary-gradient);
-  border: none;
+  background: var(--primary-color);
+  border: 1px solid var(--primary-color);
   border-radius: var(--radius-md);
-  color: white;
-  font-size: 0.9rem;
+  color: var(--on-primary);
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  transition: all var(--transition-fast);
-  box-shadow: 0 4px 12px rgba(139, 92, 246, 0.25);
+  transition: background var(--transition-fast);
 }
 
 .run-button:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(139, 92, 246, 0.35);
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 
 .run-button:disabled {
-  opacity: 0.8;
+  opacity: .8;
   cursor: not-allowed;
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);
   color: var(--text-dim);
-  box-shadow: none;
 }
 
 .btn-loader {
@@ -973,18 +991,16 @@ function handleCall(tool: Tool) {
   padding: 16px;
   background: var(--panel-bg-subtle);
   border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
   border-left: 3px solid transparent;
-  animation: slideUp 0.3s ease-out;
 }
 
 .local-result.success {
   border-left-color: var(--success);
-  background: linear-gradient(90deg, rgba(16, 185, 129, 0.05) 0%, transparent 100%);
 }
 
 .local-result.error {
   border-left-color: var(--error);
-  background: linear-gradient(90deg, rgba(239, 68, 68, 0.05) 0%, transparent 100%);
 }
 
 .result-header {
@@ -998,9 +1014,8 @@ function handleCall(tool: Tool) {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
-  font-weight: 700;
-  text-transform: uppercase;
+  font-size: 13px;
+  font-weight: 400;
   letter-spacing: 0.05em;
 }
 
@@ -1008,13 +1023,13 @@ function handleCall(tool: Tool) {
 .result-status-pill.error { color: var(--error); }
 
 .result-time {
-  font-size: 0.7rem;
+  font-size: 13px;
   color: var(--text-dim);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
 }
 
 .result-msg {
-  font-size: 0.85rem;
+  font-size: 14px;
   margin: 0 0 10px;
   color: var(--text-secondary);
   line-height: 1.5;
@@ -1026,16 +1041,14 @@ function handleCall(tool: Tool) {
   margin: 0;
   padding: 12px;
   background: var(--input-bg);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  font-size: 0.78rem;
+  font-size: 12.5px;
   color: var(--text-secondary);
   overflow: auto;
-  overflow-x: auto;
-  overflow-y: auto;
   max-height: 300px;
   max-width: 100%;
-  font-family: 'JetBrains Mono', monospace;
-  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
   white-space: pre-wrap;
   word-break: break-all;
 }
@@ -1049,17 +1062,16 @@ function handleCall(tool: Tool) {
 .validation-summary {
   margin-top: 12px;
   padding: 12px;
-  background: rgba(239, 68, 68, 0.08);
-  border: 1px solid rgba(239, 68, 68, 0.3);
+  background: var(--error-bg);
+  border: 1px solid color-mix(in srgb, var(--error) 35%, transparent);
   border-radius: var(--radius-md);
-  animation: slideUp 0.3s ease-out;
 }
 
 .summary-header {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.85rem;
+  font-size: 18px;
   font-weight: 600;
   color: var(--error);
   margin-bottom: 8px;
@@ -1072,7 +1084,7 @@ function handleCall(tool: Tool) {
 }
 
 .error-list li {
-  font-size: 0.82rem;
+  font-size: 13px;
   color: var(--text-secondary);
   margin: 4px 0;
   position: relative;
@@ -1083,12 +1095,45 @@ function handleCall(tool: Tool) {
   position: absolute;
   left: -12px;
   color: var(--error);
-  font-weight: bold;
+  font-weight: 400;
 }
 
 .error-list strong {
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: 700;
 }
 
+.tool-console { display:grid; grid-template-columns:minmax(360px, 420px) minmax(0, 1fr); gap:16px; align-items:start; }
+.pane-title { font-size:16px; font-weight:600; display:flex; align-items:baseline; flex-wrap:wrap; gap:8px; }
+.pane-title code, .output-status { font-size:13px; color:var(--text-secondary); overflow-wrap:anywhere; }
+.output-pane {
+  background:var(--bg-card); color:var(--text-primary); padding:0 18px 18px;
+  border:1px solid var(--border-subtle);
+  border-radius:16px; min-width:0;
+}
+.output-pane.running { border-top-color:var(--primary-color); }
+.response-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 12px; padding:14px 0; border-bottom:1px solid var(--border-subtle); }
+.response-heading h3 { min-width:0; }
+.response-heading time { font:400 13px/1.5 var(--font-sans); color:var(--text-muted); }
+.output-status { margin-top:18px; }
+.local-result { background:var(--bg-card); overflow-wrap:anywhere; }
+.local-result:not([open]) summary { margin-bottom:0; }
+.result-content-text :deep(a) { color:var(--primary-color); }
+.result-content-text :deep(img) { max-width:100%; }
+.local-result pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.local-result summary { cursor:pointer; }
+.output-pane.empty { align-self:stretch; display:flex; flex-direction:column; }
+.output-pane.empty .output-status { flex:1; display:grid; align-content:center; justify-items:center; gap:8px; padding:12px; text-align:center; margin:0; }
+.output-icon { font:400 14px/1.5 var(--font-sans); color:var(--primary-color); }
+.local-result pre { background:var(--workspace-chip); padding:12px; border-radius:6px; font-family:var(--font-mono); }
+@media (min-width:900px) {
+  .output-pane:not(.empty) { position:sticky; top:16px; max-height:calc(100vh - 32px); overflow:auto; scrollbar-gutter:stable; }
+  .output-pane .result-payload-box { max-height:none; overflow:visible; }
+}
+@media (width < 900px) {
+  .tool-console { display:flex; flex-direction:column; align-items:stretch; gap:10px; }
+  .tool-list { display:contents; }
+  .output-pane { min-height:0; }
+}
+.result-rpc-error, .error-list strong { font: 400 12.5px/1.5 var(--font-mono); }
 </style>

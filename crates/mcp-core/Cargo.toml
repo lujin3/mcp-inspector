@@ -1,0 +1,24 @@
+[package]
+name = "mcp-core"
+version = "0.1.0"
+edition = "2024"
+description = "Tauri-independent MCP session and transport core"
+
+[dependencies]
+rmcp = { version = "3.13.0", features = ["client", "macros", "elicitation", "auth", "transport-streamable-http-client-reqwest"], default-features = false }
+tokio = { version = "1.48", features = ["net", "io-util", "time", "sync"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
+oauth2 = "5.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+url = "2.5"
+thiserror = "2.0"
+async-trait = "0.1"
+tokio-util = { version = "0.7", features = ["rt"] }
+serde_urlencoded = "0.7"
+
+[dev-dependencies]
+base64 = "0.22"
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync"] }
+http = "1"
+
