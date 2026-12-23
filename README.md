@@ -202,6 +202,8 @@ Rust 端暴露了以下命令供前端透传调用：
 
 > **Note**: 本项目旨在提供一个轻量、现代化的 MCP 协议调试环境。欢迎提交 Issue 或 PR！
 
-## 📄 License
+## 📄 作者与许可证
 
-本项目基于 [MIT License](./LICENSE) 开源。
+MCP Inspector 由 lujin 开发，源代码见 [GitHub 原仓库](https://github.com/lujin3/mcp-inspector)。
+
+本项目采用 [MIT 许可证](./LICENSE)，允许使用、修改和分发，包括商业用途。分发本软件的副本或其实质性部分时，须保留原版权声明（Copyright © 2026 lujin）和许可声明。
