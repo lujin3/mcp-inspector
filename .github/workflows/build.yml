@@ -29,16 +29,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundle: deb }
-          - { runner: windows-2022, target: x86_64-pc-windows-msvc, bundle: msi }
-          - { runner: macos-15, target: aarch64-apple-darwin, bundle: dmg }
-          - { runner: macos-15, target: x86_64-apple-darwin, bundle: dmg }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, platform: linux-x64, bundle: deb }
+          - { runner: windows-2022, target: x86_64-pc-windows-msvc, platform: windows-x64, bundle: msi }
+          - { runner: macos-15, target: aarch64-apple-darwin, platform: macos-arm64, bundle: dmg }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
         shell: bash
     env:
       TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
       BUNDLE: ${{ matrix.bundle }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -72,10 +72,16 @@ jobs:
           files=(target/"$TARGET"/release/bundle/"$BUNDLE"/*."$BUNDLE")
           [[ ${#files[@]} == 1 && -s "${files[0]}" ]]
           mkdir -p dist-release
-          cp "${files[0]}" "dist-release/mcp-inspector-$VERSION-$TARGET.$BUNDLE"
+          cp "${files[0]}" "dist-release/mcp-inspector-$VERSION-$PLATFORM.$BUNDLE"
+      - name: Stage standalone Windows executable
+        if: runner.os == 'Windows'
+        run: |
+          exe="target/$TARGET/release/mcp_inspector.exe"
+          [[ -s "$exe" ]] || { echo "Missing application executable: $exe" >&2; exit 1; }
+          cp "$exe" "dist-release/mcp-inspector-$VERSION-$PLATFORM.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: installer-${{ matrix.target }}
+          name: installer-${{ matrix.platform }}
           path: dist-release/*
           if-no-files-found: error
 
@@ -101,7 +107,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           assets=()
-          for suffix in x86_64-unknown-linux-gnu.deb x86_64-pc-windows-msvc.msi aarch64-apple-darwin.dmg x86_64-apple-darwin.dmg; do
+          for suffix in linux-x64.deb windows-x64.msi windows-x64.exe macos-arm64.dmg; do
             file="installers/mcp-inspector-$VERSION-$suffix"
             [[ -s "$file" ]]
             assets+=("$file")

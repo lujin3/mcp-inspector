@@ -1,7 +1,7 @@
 # MCP Inspector
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)
+![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)
 ![Tauri](https://img.shields.io/badge/Tauri-v2-orange.svg)
 ![Vue](https://img.shields.io/badge/Vue-3-success.svg)
 
@@ -11,16 +11,18 @@
 
 ## 下载安装包
 
-在 [GitHub Releases](https://github.com/lujin3/mcp-inspector/releases) 中选择正式版 **v1.0.0**，展开 **Assets**，按系统和处理器选择文件：
+在 [GitHub Releases](https://github.com/lujin3/mcp-inspector/releases) 中选择所需版本，展开 **Assets**，按系统和处理器选择文件：
 
-| 系统 | 安装包文件名后缀 |
+| 系统 / 类型 | 下载文件名（以 v1.0.1 为例） |
 | --- | --- |
-| Windows x64 | `x86_64-pc-windows-msvc.msi` |
-| Debian / Ubuntu x64 | `x86_64-unknown-linux-gnu.deb` |
-| macOS · Apple Silicon（M 系列） | `aarch64-apple-darwin.dmg` |
-| macOS · Intel | `x86_64-apple-darwin.dmg` |
+| Windows x64 · 安装版 | `mcp-inspector-1.0.1-windows-x64.msi` |
+| Windows x64 · 免安装版 | `mcp-inspector-1.0.1-windows-x64.exe` |
+| Debian / Ubuntu x64 | `mcp-inspector-1.0.1-linux-x64.deb` |
+| macOS · Apple Silicon（M 系列） | `mcp-inspector-1.0.1-macos-arm64.dmg` |
 
-如果 Releases 中还没有该版本，请查看 [Build & Release 构建进度](https://github.com/lujin3/mcp-inspector/actions/workflows/build.yml)。推送版本标签后，只有四个安装包全部构建成功并上传，正式版才会公开；手动运行工作流只生成可下载的构建产物，不发布版本。
+**Windows 免安装版**：下载 `.exe` 后直接双击运行，无需安装应用，但系统须已有 Microsoft Edge WebView2 Runtime。若缺少运行时，可改用 `.msi` 安装版。免安装不代表配置和日志会保存在 EXE 旁边。
+
+如果 Releases 中还没有该版本，请查看 [Build & Release 构建进度](https://github.com/lujin3/mcp-inspector/actions/workflows/build.yml)。推送版本标签后，只有三个平台的四个发布文件全部构建成功并上传，正式版才会公开；手动运行工作流只生成可下载的构建产物，不发布版本。
 
 ## ✨ 核心特性
 
@@ -146,6 +148,11 @@ npm run tauri -- build
 默认安装包目录为 `target/release/bundle/`；指定 Rust target 时为 `target/<target>/release/bundle/`。
 
 ## 📝 更新日志
+
+### v1.0.1（正式版）
+
+- Windows x64 同时提供 MSI 安装版和免安装 EXE；Linux x64 提供 DEB，macOS Apple Silicon 提供 DMG，不再构建 Intel Mac 安装包。
+- 下载文件名统一标明版本、系统和架构。
 
 ### v1.0.0（正式版）
 
