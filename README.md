@@ -18,11 +18,12 @@
 | Windows x64 · 安装版 | `mcp-inspector-1.0.1-windows-x64.msi` |
 | Windows x64 · 免安装版 | `mcp-inspector-1.0.1-windows-x64.exe` |
 | Debian / Ubuntu x64 | `mcp-inspector-1.0.1-linux-x64.deb` |
-| macOS · Apple Silicon（M 系列） | `mcp-inspector-1.0.1-macos-arm64.dmg` |
+
+本版本暂不提供 macOS 安装包。
 
 **Windows 免安装版**：下载 `.exe` 后直接双击运行，无需安装应用，但系统须已有 Microsoft Edge WebView2 Runtime。若缺少运行时，可改用 `.msi` 安装版。免安装不代表配置和日志会保存在 EXE 旁边。
 
-如果 Releases 中还没有该版本，请查看 [Build & Release 构建进度](https://github.com/lujin3/mcp-inspector/actions/workflows/build.yml)。推送版本标签后，只有三个平台的四个发布文件全部构建成功并上传，正式版才会公开；手动运行工作流只生成可下载的构建产物，不发布版本。
+如果 Releases 中还没有该版本，请查看 [Build & Release 构建进度](https://github.com/lujin3/mcp-inspector/actions/workflows/build.yml)。推送版本标签后，只有Windows 和 Linux 的三个发布文件全部构建成功并上传，正式版才会公开；手动运行工作流只生成可下载的构建产物，不发布版本。
 
 ## ✨ 核心特性
 
@@ -151,7 +152,7 @@ npm run tauri -- build
 
 ### v1.0.1（正式版）
 
-- Windows x64 同时提供 MSI 安装版和免安装 EXE；Linux x64 提供 DEB，macOS Apple Silicon 提供 DMG，不再构建 Intel Mac 安装包。
+- Windows x64 同时提供 MSI 安装版和免安装 EXE；Linux x64 提供 DEB；本版本暂停 macOS 构建。
 - 下载文件名统一标明版本、系统和架构。
 
 ### v1.0.0（正式版）

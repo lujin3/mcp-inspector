@@ -31,7 +31,6 @@ jobs:
         include:
           - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, platform: linux-x64, bundle: deb }
           - { runner: windows-2022, target: x86_64-pc-windows-msvc, platform: windows-x64, bundle: msi }
-          - { runner: macos-15, target: aarch64-apple-darwin, platform: macos-arm64, bundle: dmg }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -107,7 +106,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           assets=()
-          for suffix in linux-x64.deb windows-x64.msi windows-x64.exe macos-arm64.dmg; do
+          for suffix in linux-x64.deb windows-x64.msi windows-x64.exe; do
             file="installers/mcp-inspector-$VERSION-$suffix"
             [[ -s "$file" ]]
             assets+=("$file")
