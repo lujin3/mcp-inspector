@@ -18,9 +18,8 @@ for prefix in ("", "frontend/"):
         versions[path] = manifest["version"]
         if name == "package-lock.json":
             versions[path + ":packages[root]"] = manifest["packages"][""]["version"]
-for path in ("Cargo.lock", "src-tauri/Cargo.lock"):
-    versions[path], = (p["version"] for p in tomllib.loads(read(path))["package"]
-                       if p["name"] == "mcp_inspector" and "source" not in p)
+versions["Cargo.lock"], = (p["version"] for p in tomllib.loads(read("Cargo.lock"))["package"]
+                           if p["name"] == "mcp_inspector" and "source" not in p)
 for path, actual in versions.items():
     if actual != version:
         sys.exit(f"{path}: expected {version}, got {actual}")

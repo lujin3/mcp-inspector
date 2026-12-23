@@ -37,7 +37,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import LogLevelSelect from './LogLevelSelect.vue';
-import { mcpApi } from '@/services/mcpApi';
+import { mcpApi } from '@/api/mcpApi';
 import type { LogCursor, LogRow } from '@/api/mcpApi';
 const props=defineProps<{serverId?:string;desktop:boolean}>();
 const emit=defineEmits<{close:[]}>();

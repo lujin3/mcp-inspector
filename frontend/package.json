@@ -10,7 +10,7 @@
     "tauri": "tauri dev",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit --moduleResolution bundler --types node --skipLibCheck"
+    "typecheck": "vue-tsc --noEmit --moduleResolution bundler --types node --skipLibCheck"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.1.0",
@@ -26,6 +26,7 @@
     "jsdom": "^25.0.1",
     "typescript": "^5.7.3",
     "vite": "^5.0.0",
-    "vitest": "^2.1.9"
+    "vitest": "^2.1.9",
+    "vue-tsc": "^3.4.4"
   }
 }

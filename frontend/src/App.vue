@@ -92,7 +92,7 @@ import HeaderBar from './components/HeaderBar.vue';
 import ServerHome from './components/ServerHome.vue';
 import ConnectionView from './components/ConnectionView.vue';
 import InspectorWorkspace from './components/InspectorWorkspace.vue';
-import { isRunningInTauri, mcpApi } from '@/services/mcpApi';
+import { isRunningInTauri, mcpApi } from '@/api/mcpApi';
 import { createConnectionSession } from '@/composables/useConnectionSession';
 import { createDesktopOAuthFlow } from '@/composables/useDesktopOAuth';
 import { createBrowserOAuthFlow } from '@/composables/useBrowserOAuth';
@@ -129,7 +129,8 @@ const pendingConfig = computed(() => connectionConfigs.value.find((item) => item
 const cardStatuses = computed<Record<string, ConnectionStatus>>(() => {
   const result: Record<string, ConnectionStatus> = {};
   for (const config of connectionConfigs.value) result[config.id] = 'disconnected';
-  if (activeBinding.value && connectionStatus.value !== 'disconnected') result[activeBinding.value.id] = connectionStatus.value;
+  const activeId = activeBinding.value?.id;
+  if (activeId != null && connectionStatus.value !== 'disconnected') result[activeId] = connectionStatus.value;
   for (const [id, message] of Object.entries(failedErrors)) if (message && result[id] !== 'connecting') result[id] = 'error';
   if (pendingId.value && busy.value) result[pendingId.value] = 'connecting';
   return result;

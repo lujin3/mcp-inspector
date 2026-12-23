@@ -457,9 +457,6 @@ function buildPayload(tool: Tool): Record<string, unknown> | undefined {
       // 对于数字类型,0 是有效值,不应该被过滤
       if (converted !== undefined && converted !== '') {
         payload[field] = converted;
-      } else if (inputType === 'number' && converted === 0) {
-        // 特殊处理:0 是有效的数字值
-        payload[field] = 0;
       }
     }
   });
