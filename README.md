@@ -203,6 +203,12 @@ Rust 端暴露了以下命令供前端透传调用：
 
 > **Note**: 本项目旨在提供一个轻量、现代化的 MCP 协议调试环境。欢迎提交 Issue 或 PR！
 
+## 致谢
+
+感谢 [MCP 官方 Inspector](https://github.com/modelcontextprotocol/inspector) 为本项目的工具、资源与提示词调试流程提供参考。感谢 [MCP Rust SDK（rmcp）](https://github.com/modelcontextprotocol/rust-sdk)、[Tauri](https://tauri.app/) 和 [Vue](https://vuejs.org/) 的维护者：本项目分别使用这些项目连接 MCP 服务器、构建桌面应用和实现调试界面。
+
+感谢 [LINUX DO](https://linux.do/) 社区。
+
 ## 📄 作者与许可证
 
 MCP Inspector 由 lujin 开发，源代码见 [GitHub 原仓库](https://github.com/lujin3/mcp-inspector)。
