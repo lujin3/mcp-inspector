@@ -9,7 +9,7 @@
 
     <section class="about-card">
       <h2>项目链接</h2>
-      <a v-for="link in links" :key="link.url" class="about-link" :href="link.url" target="_blank" rel="noopener noreferrer">
+      <a v-for="link in links" :key="link.url" class="about-link" :href="link.url" target="_blank" rel="noopener noreferrer" @click.prevent="openExternal(link.url)">
         <span class="about-link-text"><strong>{{ link.title }}</strong><small>{{ link.url }}</small></span>
         <span aria-hidden="true">↗</span>
       </a>
@@ -30,6 +30,15 @@
 
 <script setup lang="ts">
 import { version } from '../../../src-tauri/tauri.conf.json'
+import { invoke } from '@tauri-apps/api/core'
+
+async function openExternal(url: string) {
+  try {
+    await invoke('plugin:opener|open_url', { url })
+  } catch {
+    window.open(url, '_blank', 'noopener')
+  }
+}
 
 const links = [
   { title: 'GitHub 仓库', url: 'https://github.com/lujin3/mcp-inspector' },
