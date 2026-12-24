@@ -8,7 +8,6 @@
 
 **MCP Inspector** 是基于 **Tauri 2 + Vue 3 + Rust** 的 MCP（Model Context Protocol）调试工作台：连接 Streamable HTTP MCP 服务器，调试 Tools / Resources / Prompts，并内置基于 [Rig](https://github.com/0xPlaygrounds/rig) 的 **Agent 对话调试**——把多个 MCP 服务器的工具直接绑定到对话里，让模型真实调用验证。
 
-> 当前分支 `feat/rig-agent-chat`：新增 Rig Agent 聊天、模型配置与桌面托盘驻留。
 
 ---
 
@@ -22,7 +21,7 @@
 - **OAuth 自动授权**：401 触发自动发现 + PKCE，桌面走系统浏览器 loopback 回调，令牌本地持久化与自动刷新；手动 Authorization 与 OAuth 互斥。
 - **活动日志**：按配置保存、级别筛选，重启后继续显示。
 
-### 💬 Agent 对话调试（本分支新增）
+### 💬 Agent 对话调试
 - **多服务器绑定**：对话设置里卡片勾选多个 MCP 服务器，工具全部动态绑定到 Agent；同名工具按服务器路由，调用卡片标注来源、状态与耗时，参数/结果可展开复制。
 - **模型配置管理**：独立页面管理模型端点（OpenAI Chat Completions / Responses / Anthropic Messages 自动识别），自动发现模型列表、连通性测试，密钥安全存储、编辑时可沿用。
 - **对话历史**：本地持久化，行内重命名/删除确认；历史会话绑定原模型与端点，防数据串发。
@@ -119,7 +118,7 @@ npm run build --prefix frontend
 
 ## 📝 更新日志
 
-### feat/rig-agent-chat（开发中）
+### 未发布
 - 新增 Rig Agent 对话调试：多 MCP 服务器卡片勾选绑定、工具调用卡片、流式与停止、对话历史行内重命名/删除。
 - 新增模型管理：端点配置、模型发现与测试、接口格式自动识别。
 - 新增桌面托盘驻留；全项目 UI 统一美化（导航、顶栏、卡片、状态徽章）。
