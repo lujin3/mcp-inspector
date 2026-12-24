@@ -80,4 +80,7 @@ const modules = [
 .module-nav button[aria-current] svg{background:var(--primary-color);color:var(--on-primary);box-shadow:0 4px 10px color-mix(in srgb,var(--primary-color) 30%,transparent)}
 .module-nav.collapsed button:hover{transform:none}
 .module-nav.collapsed button[aria-current]::before{left:-.4rem}
+.module-nav .nav-toggle{min-width:36px;min-height:36px;border-radius:10px}
+.module-nav .nav-toggle svg{width:24px;height:24px;padding:0;border-radius:0;background:transparent;color:var(--text-secondary)}
+.module-nav .nav-toggle:hover svg{color:var(--primary-color)}
 </style>
