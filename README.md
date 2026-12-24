@@ -34,10 +34,13 @@
 
 ## 📸 界面预览
 
-| MCP 服务器 | Agent 对话调试 | 模型管理 |
-| :---: | :---: | :---: |
-| ![MCP 服务器卡片首页](./images/ui-servers.svg) | ![Agent 对话调试](./images/ui-chat.svg) | ![模型管理](./images/ui-models.svg) |
-| 卡片管理多个服务器，状态徽章一目了然 | 多服务器绑定、工具调用卡片、设置可收起 | 模型端点配置、发现与连通性测试 |
+| MCP 服务器 | 服务器工作区 |
+| :---: | :---: |
+| ![MCP 服务器卡片首页](./images/ui-servers.svg) | ![服务器工作区](./images/ui-workspace.svg) |
+| 卡片管理多个服务器，状态徽章一目了然 | Tools / Resources / Prompts 调试与活动日志 |
+| **Agent 对话调试** | **模型管理** |
+| ![Agent 对话调试](./images/ui-chat.svg) | ![模型管理](./images/ui-models.svg) |
+| 多服务器绑定、工具调用卡片、设置可收起 | 模型端点配置、发现与连通性测试 |
 
 ## 📥 下载安装包
 
