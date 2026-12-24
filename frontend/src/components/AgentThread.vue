@@ -11,7 +11,7 @@ const props=defineProps<{configs:ConnectionConfigSummary[];counts?:Record<string
 const emit=defineEmits<{manage:[];drawer:[open:boolean];change:[data:Partial<Thread>]}>();
 const {availability,checkServer,stop,generation,stopping,toolCount,profiles,profileId,serverIds,turns,started,busy,error,load,send,reset}=useAgentChat();
 const selected=computed(()=>profiles.value.find(p=>p.id===profileId.value));
-const draft=ref(props.thread.draft), warning=ref('');
+const draft=ref(props.thread.draft), warning=ref(''), collapsed=ref(false);
 const initial=props.thread.turns.slice();
 turns.value=initial.slice(); profileId.value=props.thread.profile;
 const originalEndpoint=props.thread.endpoint;
@@ -20,6 +20,18 @@ watch(draft,value=>emit('change',{draft:value}));
 watch([turns,busy],()=>{emit('change',{turns:turns.value.slice(),running:busy.value,profile:profileId.value,endpoint})},{deep:true});
 watch(()=>props.revision,()=>{if(!started.value)void load()});
 const stateText = {ready:'可用', offline:'不可用', skipped:'本场对话未加载', checking:'检查中'};
+const serverQuery=ref('');
+const visibleConfigs=computed(()=>props.configs.filter(c=>c.name.toLowerCase().includes(serverQuery.value.trim().toLowerCase())));
+const selectedToolCount=computed(()=>serverIds.value.reduce((n,id)=>n+(props.counts?.[id]??0),0));
+function toggleServer(c:ConnectionConfigSummary){
+  if(started.value||busy.value)return;
+  serverIds.value=serverIds.value.includes(c.id)?serverIds.value.filter(id=>id!==c.id):[...serverIds.value,c.id];
+  void checkServer(c);
+}
+function selectReady(){
+  if(started.value||busy.value)return;
+  for(const c of props.configs){if(!serverIds.value.includes(c.id)){serverIds.value=[...serverIds.value,c.id];void checkServer(c)}}
+}
 function firstPath(url:string) {
   try { return new URL(url).pathname.split('/').find(Boolean) || '/'; } catch { return '/'; }
 }
@@ -69,33 +81,41 @@ onUnmounted(() => { void reset(); });
 </script>
 
 <template>
-  <section class="agent" aria-label="当前对话">
+  <section class="agent" :class="{collapsed}" aria-label="当前对话">
     <button v-if="drawer" class="scrim" aria-label="关闭设置" @click="emit('drawer',false)"></button>
     <aside class="settings" :class="{open:drawer}" aria-label="对话设置" @keydown.esc="emit('drawer',false)">
-      <header><h2>对话设置</h2><button class="close" @click="emit('drawer',false)">关闭</button></header>
-      <div class="settings-scroll">
+      <header><h2 v-if="!collapsed">对话设置</h2><button class="collapse-btn" type="button" :title="collapsed?'展开对话设置':'收起对话设置'" :aria-label="collapsed?'展开对话设置':'收起对话设置'" @click="collapsed=!collapsed">›</button><button class="close" @click="emit('drawer',false)">关闭</button></header>
+      <div v-if="!collapsed" class="settings-scroll">
       <div class="model-heading"><h3>模型配置</h3><button class="manage" type="button" :disabled="started || busy" @click="emit('manage')">管理</button></div>
       <LogLevelSelect class="model-select" v-model="profileId" label="模型配置" placeholder="暂无模型配置"
         :disabled="started || busy" :menu-id="'model-'+thread.id" :choices="profiles.map(p=>({value:p.id,label:p.name+' · '+p.model}))"/>
-      <h3 class="server-heading">MCP 服务器 <small>已选 {{ serverIds.length }}</small></h3>
-      <fieldset class="servers" aria-label="MCP 服务器" :disabled="started || busy">
-        <p v-if="!configs.length" class="no-servers">暂无服务器配置</p>
-        <div v-for="c in configs" :key="c.id" class="server-row" :class="{chosen:serverIds.includes(c.id)}" :title="c.url">
-          <label class="server">
-            <input v-model="serverIds" type="checkbox" :value="c.id" @change="checkServer(c)">
-            <span class="identity">
-              <strong :title="c.url">{{ c.name }}</strong>
-              <small v-if="configs.some(other=>other.id!==c.id && other.name===c.name)">{{ firstPath(c.url) }}</small>
-            </span>
-            <span class="state-dot" :class="availability[c.id]" :title="stateText[availability[c.id]] || '未加载'">
-              <small role="status" class="sr-only">{{ stateText[availability[c.id]] || '未加载' }}</small>
-            </span>
-          </label>
-          <template v-if="availability[c.id] === 'offline'"><small class="failure">连接失败</small><button type="button" class="retry" @click="checkServer(c)">重试</button></template>
-        </div>
-      </fieldset>
+      <h3 class="server-heading">MCP 服务器 <small>已选 {{ serverIds.length }} / {{ configs.length }}</small></h3>
+      <div class="server-tools">
+        <input v-model="serverQuery" class="server-search" type="search" placeholder="搜索服务器" aria-label="搜索服务器">
+        <button class="select-all" type="button" :disabled="started || busy" @click="selectReady">全选可用</button>
       </div>
-    <p v-if="selected" class="destination"><strong>数据发送至</strong><span :title="selected.endpoint">{{ destinationHost }}</span><small>工具可被自动调用</small></p>
+      <div class="servers" role="group" aria-label="MCP 服务器">
+        <p v-if="!configs.length" class="no-servers">暂无服务器配置</p>
+        <div v-for="c in visibleConfigs" :key="c.id" class="server-row" :class="{chosen:serverIds.includes(c.id),locked:started || busy}"
+          role="checkbox" :aria-checked="serverIds.includes(c.id)" tabindex="0" :title="c.url"
+          @click="toggleServer(c)" @keydown.enter.prevent="toggleServer(c)" @keydown.space.prevent="toggleServer(c)">
+          <span class="avatar">{{ c.name.slice(0,1).toUpperCase() }}</span>
+          <span class="identity">
+            <strong>{{ c.name }}</strong>
+            <small>{{ c.url }}</small>
+            <span class="meta">
+              <span class="badge">{{ c.url.startsWith('http') ? 'HTTP' : 'stdio' }}</span>
+              <span v-if="counts?.[c.id] != null" class="badge">{{ counts[c.id] }} 个工具</span>
+              <span class="badge" :class="{ok:availability[c.id]==='ready',bad:availability[c.id]==='offline'}">{{ stateText[availability[c.id]] || '未加载' }}</span>
+              <button v-if="availability[c.id] === 'offline'" type="button" class="retry" @click.stop="checkServer(c)">重试</button>
+            </span>
+          </span>
+          <span class="check" aria-hidden="true"></span>
+        </div>
+      </div>
+      <div class="server-foot"><span>已选工具共 {{ selectedToolCount }} 个</span><span>对话开始后锁定</span></div>
+      </div>
+    <p v-if="selected && !collapsed" class="destination"><strong>数据发送至</strong><span :title="selected.endpoint">{{ destinationHost }}</span><small>工具可被自动调用</small></p>
     </aside>
     <div class="conversation">
     <p v-if="warning" role="alert">{{warning}}</p>
@@ -219,4 +239,30 @@ pre,.markdown :deep(code) { font-family:var(--font-mono); }
  .settings { display:none; } .settings.open { grid-area:auto; display:flex; position:absolute; inset:0 0 0 auto; width:min(var(--chat-settings),100%); z-index:4; }
  .close,.scrim { display:block; } .scrim { position:absolute; inset:0; z-index:3; border:0; border-radius:0; background:color-mix(in srgb,var(--text-primary) 18%,transparent); }
 }
+
+.server-tools{display:flex;gap:8px;margin-bottom:10px}
+.server-search{flex:1;min-width:0;height:34px;border:1px solid var(--border-subtle);border-radius:9px;padding:0 10px;font-size:13px;background:var(--bg-card)}
+.server-search:focus{outline:none;border-color:var(--primary-color);box-shadow:0 0 0 3px var(--primary-soft)}
+.select-all{border:1px solid var(--border-subtle);background:var(--bg-card);border-radius:9px;padding:0 12px;font-size:13px;cursor:pointer;min-height:34px}
+.servers{border:0;background:transparent;padding:0;display:grid;gap:8px}
+.server-row{align-items:flex-start;gap:9px;border:1px solid var(--border-subtle);border-radius:12px;background:var(--bg-card);padding:9px 11px;cursor:pointer;transition:border-color .15s,background .15s}
+.server-row:hover{border-color:#c7dbfc;background:var(--bg-card)}
+.server-row.chosen{border-color:var(--primary-color);background:var(--primary-soft);box-shadow:0 0 0 1px var(--primary-color) inset}
+.server-row.locked{cursor:not-allowed;opacity:.75}
+.avatar{width:28px;height:28px;border-radius:8px;flex:none;display:grid;place-items:center;font-weight:700;font-size:12px;color:#fff;background:linear-gradient(135deg,var(--primary-color),#60a5fa)}
+.meta{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;align-items:center}
+.badge{font-size:11px;padding:1px 7px;border-radius:20px;background:var(--workspace-chip);color:var(--text-secondary)}
+.badge.ok{background:#dcfce7;color:#15803d}.badge.bad{background:#fee2e2;color:#b91c1c}
+.server-row .check{margin-left:auto;flex:none;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--border-subtle);display:grid;place-items:center;font-size:12px;color:#fff;background:var(--bg-card)}
+.server-row.chosen .check{background:var(--primary-color);border-color:var(--primary-color)}
+.server-row.chosen .check::after{content:"✓"}
+.server-foot{margin-top:10px;font-size:12px;color:var(--text-secondary);display:flex;justify-content:space-between}
+
+.agent{transition:grid-template-columns .25s ease}
+.agent.collapsed{grid-template-columns:minmax(0,1fr) 44px}
+.collapse-btn{margin-left:auto;border:0;background:transparent;cursor:pointer;color:var(--text-secondary);font-size:16px;width:28px;height:28px;min-height:28px;border-radius:7px;display:grid;place-items:center}
+.collapse-btn:hover{background:var(--workspace-chip);color:var(--text-primary)}
+.agent.collapsed .settings header{justify-content:center;padding:8px 4px}
+.agent.collapsed .collapse-btn{margin:0;transform:rotate(180deg)}
+@media(max-width:1200px){.agent.collapsed{grid-template-columns:minmax(0,1fr)}.collapse-btn{display:none}}
 </style>

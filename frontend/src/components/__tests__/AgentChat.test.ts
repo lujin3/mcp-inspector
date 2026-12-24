@@ -51,7 +51,7 @@ it('将同轮成功和失败调用按 ID 显示，并发送所选模型和服务
   const menu=root.querySelector('[role=listbox]')!;
   for(const key of ['ArrowDown','Enter']) menu.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
   await nextTick();
-  root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+  root.querySelector<HTMLElement>('.server-row')!.click();
   const question = root.querySelector('textarea')!;
   question.value = '查两项'; question.dispatchEvent(new Event('input'));
   await nextTick();
@@ -125,7 +125,7 @@ it('连接的服务器没有工具时显示空目录，而不禁用问答', asyn
     }
   });
   await mount();
-  root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+  root.querySelector<HTMLElement>('.server-row')!.click();
   await ask('你好');
   await vi.waitFor(() => expect(root.textContent).toContain('不需要工具'));
   expect(root.textContent).toContain('工具目录为空');
@@ -163,10 +163,10 @@ it('预检失败保留勾选，可重试，也可直接发送普通消息', asyn
     if (cmd === 'send_agent_chat') return '普通回复';
   });
   await mount();
-  const box = root.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  const box = root.querySelector<HTMLElement>('.server-row')!;
   box.click();
   await vi.waitFor(() => expect(root.textContent).toContain('不可用'));
-  expect(box.checked).toBe(true);
+  expect(box.getAttribute('aria-checked')).toBe('true');
   expect([...root.querySelectorAll('button')].some(b=>b.textContent==='重试')).toBe(true);
   await ask('你好');
   await vi.waitFor(() => expect(root.textContent).toContain('普通回复'));
@@ -182,7 +182,7 @@ it('预检尚未完成时发送，不等待慢服务，也不采用迟到的检�
     if (cmd === 'send_agent_chat') return '直接回复';
   });
   await mount();
-  root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+  root.querySelector<HTMLElement>('.server-row')!.click();
   await vi.waitFor(() => expect(root.textContent).toContain('检查中'));
   await ask('你好');
   await vi.waitFor(() => expect(root.textContent).toContain('直接回复'));
@@ -200,8 +200,8 @@ it('预检成功但挂载失败时显示实际挂载状态', async () => {
     if (cmd === 'send_agent_chat') return '模型回复';
   });
   await mount();
-  root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
-  await vi.waitFor(() => expect(root.querySelector('small[role=status]')?.textContent).toBe('可用'));
+  root.querySelector<HTMLElement>('.server-row')!.click();
+  await vi.waitFor(() => expect(root.querySelector('.badge.ok')?.textContent).toBe('可用'));
   await ask('你好');
   await vi.waitFor(() => expect(root.textContent).toContain('模型回复'));
   expect(root.textContent).toContain('本场对话未加载');
@@ -219,9 +219,8 @@ it('同名历史显示时间，删除前可取消', async()=>{
   invoke.mockImplementation(async cmd=>cmd==='list_model_profiles'?[profile]:undefined);
   await mount(); root.querySelector<HTMLButtonElement>('[data-new-chat]')!.click(); await nextTick();
   expect(root.querySelectorAll('[data-thread] small')).toHaveLength(2);
-  root.querySelector<HTMLButtonElement>('[aria-label="更多对话操作"]')!.click(); await nextTick();
-  root.querySelectorAll<HTMLButtonElement>('.menu button')[1].click(); await nextTick();
+  root.querySelector<HTMLButtonElement>('[aria-label="删除对话"]')!.click(); await nextTick();
   expect(root.textContent).toContain('确认删除');
-  root.querySelector<HTMLButtonElement>('.feedback button')!.click(); await nextTick();
+  root.querySelector<HTMLButtonElement>('.delete-confirm button:not(.dc-yes)')!.click(); await nextTick();
   expect(root.querySelectorAll('[data-thread]')).toHaveLength(2);
 });
