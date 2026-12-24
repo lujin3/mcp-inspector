@@ -71,6 +71,30 @@
   --scrollbar-thumb-hover-bg: #526077;
 }
 
+/* Agent workspace geometry. Colours and typography inherit the active app theme. */
+.chat-shell {
+  --chat-sidebar: 248px;
+  --chat-settings: 304px;
+  --chat-measure: 760px;
+  --chat-gutter: clamp(12px, 2vw, 24px);
+  --chat-gap: 8px;
+  --chat-pad: 16px;
+  --chat-control: 38px;
+  --chat-hairline: 1px solid var(--border-subtle);
+}
+.chat-shell :where(button:not(.scrim)) {
+  min-height: var(--chat-control);
+  padding: 6px 12px;
+  border: var(--chat-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.chat-shell :where(button:hover:not(:disabled)) { background-color: var(--workspace-chip); }
+.chat-shell :where(button, input, textarea, select, pre, img, svg) { max-width: 100%; }
+.chat-shell :where(input, textarea, select) { min-width: 0; }
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     --primary-gradient: var(--primary-color);
@@ -219,3 +243,5 @@ input[type="url"], .address-text { font: 400 12.5px/1.5 var(--font-mono); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+.select-trigger { box-sizing:border-box; width:100%; height:34px; padding:0 10px; display:flex; align-items:center; justify-content:space-between; line-height:1.5; border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-card); color:var(--text-primary); cursor:pointer; }

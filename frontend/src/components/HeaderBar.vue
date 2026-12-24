@@ -7,7 +7,7 @@
           <h1>MCP Inspector</h1>
         </div>
       </div>
-      <p class="page-context">{{ context }}</p>
+      <div class="header-actions"><p class="page-context">{{ context }}</p><slot /></div>
     </div>
   </header>
 </template>
@@ -16,11 +16,12 @@
 import { computed } from 'vue';
 
 const props = withDefaults(defineProps<{
-  context?: 'home' | 'connection' | 'inspector';
+  context?: 'agent' | 'home' | 'connection' | 'inspector';
   serverName?: string;
 }>(), { context: 'home', serverName: '' });
 
 const context = computed(() => {
+  if (props.context === 'agent') return '对话调试';
   if (props.context === 'inspector') return props.serverName ? `${props.serverName} · 调试工作区` : '调试工作区';
   if (props.context === 'connection') return '连接中';
   return '服务器配置';
@@ -73,6 +74,7 @@ const context = computed(() => {
   color: var(--text-primary);
 }
 
+.header-actions { display: flex; gap: 16px; align-items: center; }
 .page-context {
   margin: 0;
   color: var(--text-muted);

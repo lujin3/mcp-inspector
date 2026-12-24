@@ -2,6 +2,9 @@
 import { createApp, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const nativeInvoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', async (original) => ({ ...await original<object>(), invoke: nativeInvoke }));
+
 const connectMock = vi.fn();
 const completeBrowserOAuthMock = vi.fn();
 const cancelBrowserOAuthMock = vi.fn();
@@ -70,10 +73,19 @@ afterEach(() => {
   window.history.replaceState(null, '', '/');
 });
 
+it('browser startup does not initialize a native tray or expose application quit', async () => {
+  root = document.createElement('div'); document.body.append(root);
+  app = createApp(App); app.mount(root); await nextTick();
+  expect(nativeInvoke).not.toHaveBeenCalled();
+  expect(root.textContent).not.toContain('退出应用');
+});
+
 describe('browser OAuth callback restoration', () => {
   it('restores the exact non-first transaction binding and opens only that workspace after handshake', async () => {
     await mountCallback({ config_id: 'b', resource: 'https://beta.test/mcp', expires_at: Date.now() + 60_000 });
     await vi.waitFor(() => expect(workspaceVisible()).toBe(true));
+    expect(root.querySelector('[data-testid="agent-navigation"]')).toBeNull();
+    expect(root.querySelector('#agent-pane')).toBeNull();
     expect(root.querySelector('.inspector-workspace')?.getAttribute('aria-label')).toContain('Beta');
     expect(completeBrowserOAuthMock).toHaveBeenCalledOnce();
     expect(completeBrowserOAuthMock.mock.calls[0]?.[1]).toBe('b');

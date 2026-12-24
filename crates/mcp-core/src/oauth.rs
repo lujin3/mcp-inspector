@@ -136,6 +136,7 @@ enum Grant {
 
 /// Opaque OAuth session; token and verifier data never cross into the Tauri layer.
 pub struct OAuthSession {
+    agent_generation: std::sync::Mutex<tokio_util::sync::CancellationToken>,
     auth_url: String,
     resource: String,
     authorization: Mutex<Grant>,
@@ -273,6 +274,9 @@ impl OAuthSession {
         }
         .await;
 
+        if result.is_ok() {
+            self.invalidate_agent_grant();
+        }
         *authorization = Grant::Authorized(client);
         result
     }
@@ -284,9 +288,19 @@ impl OAuthSession {
         &self,
         resource_url: String,
     ) -> Result<crate::McpSession, OAuthConnectionError> {
+        self.connect_mcp_for_role(resource_url, crate::SessionRole::Manual)
+            .await
+    }
+
+    pub async fn connect_mcp_for_role(
+        &self,
+        resource_url: String,
+        role: crate::SessionRole,
+    ) -> Result<crate::McpSession, OAuthConnectionError> {
         if resource_url != self.resource {
             return Err(OAuthConnectionError::ResourceMismatch);
         }
+        let generation = self.agent_generation.lock().unwrap().child_token();
         let client = self.authorized_client().await?;
         // Resolve the token once up front so a missing or rejected grant is
         // reported as such, rather than as an opaque handshake failure.
@@ -297,11 +311,14 @@ impl OAuthSession {
             }
             Err(_) => return Err(OAuthConnectionError::TokenUnavailable),
         }
-        crate::McpSession::connect_oauth_client(resource_url, client)
+        crate::McpSession::connect_oauth_for_role(resource_url, client, role, generation)
             .await
             .map_err(OAuthConnectionError::HandshakeFailed)
     }
 
+    pub fn invalidate_agent_grant(&self) {
+        std::mem::take(&mut *self.agent_generation.lock().unwrap()).cancel();
+    }
     async fn authorized_client(&self) -> Result<AuthClient<reqwest::Client>, OAuthConnectionError> {
         let authorization = self.authorization.lock().await;
         match &*authorization {
@@ -327,6 +344,7 @@ impl OAuthSession {
         let client_secret = self.client_secret.clone();
         let client = {
             let mut authorization = self.authorization.lock().await;
+            self.invalidate_agent_grant();
             match std::mem::replace(&mut *authorization, Grant::Revoked) {
                 Grant::Authorized(client) | Grant::UpgradePending(client) => Some(client),
                 Grant::Pending(_) | Grant::Revoked => None,
@@ -768,6 +786,7 @@ pub async fn restore_authorization(
     let http_client = crate::build_http_client_with_headers(&[])
         .map_err(|_| OAuthSetupError::Authorization)?;
     Ok(Some(OAuthSession {
+        agent_generation: Default::default(),
         auth_url: String::new(),
         resource: base_url.to_string(),
         authorization: Mutex::new(Grant::Authorized(AuthClient::new(http_client, manager))),
@@ -871,6 +890,7 @@ async fn start_authorization(
         .map_err(|(_, error)| map_auth_error(error))?;
     let auth_url = pending.get_authorization_url().to_string();
     Ok(OAuthSession {
+        agent_generation: Default::default(),
         auth_url,
         resource: base_url.to_string(),
         authorization: tokio::sync::Mutex::new(Grant::Pending(pending)),
@@ -1207,6 +1227,9 @@ mod tests {
                 body.contains("\"method\":\"tools/list\""),
                 id,
             ) {
+                (true, _, Some(id)) if body.contains("\"tools/call\"") => {
+                    respond(&mut stream,200,&[],&json!({"jsonrpc":"2.0","id":id,"result":{"content":[]}}).to_string()).await;
+                }
                 (true, true, Some(id)) => {
                     respond(
                         &mut stream,
@@ -1767,6 +1790,80 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn agent_does_not_replay_tool_after_rejected_token() {
+        let server = FakeMcpServer::start().await;
+        let oauth = Arc::new(FakeAuthorizationServer::default());
+        let grant = authorized_session(oauth.clone(), &server.url).await;
+        let agent = grant
+            .connect_mcp_for_role(server.url.clone(), crate::SessionRole::Agent)
+            .await
+            .unwrap();
+        server.reject("access-1");
+        let count = server.seen_tokens().len();
+        for _ in 0..2 {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                agent.call_agent_tool("write".into(), Default::default()),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                result,
+                Err(crate::AgentCallFailure::AuthorizationChanged)
+            ));
+        }
+        assert_eq!(oauth.refresh_requests(), 0);
+        assert_eq!(server.seen_tokens().len(), count + 1);
+    }
+
+    #[tokio::test]
+    async fn grant_change_invalidates_only_agent_generation() {
+        let server = FakeMcpServer::start().await;
+        let grant = authorized_session(Default::default(), &server.url).await;
+        let manual = grant.connect_mcp(server.url.clone()).await.unwrap();
+        let agent = grant
+            .connect_mcp_for_role(server.url.clone(), crate::SessionRole::Agent)
+            .await
+            .unwrap();
+        let upgrade = Url::parse(
+            &grant
+                .begin_scope_upgrade(REDIRECT_URI, "mcp:tools mcp:extra")
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let callback = format!(
+            "{REDIRECT_URI}?code=upgrade&state={}",
+            state_of_url(&upgrade)
+        );
+        grant
+            .complete_scope_upgrade(&callback, REDIRECT_URI)
+            .await
+            .unwrap();
+        let count = server.seen_tokens().len();
+        assert!(matches!(
+            agent
+                .call_agent_tool("write".into(), Default::default())
+                .await,
+            Err(crate::AgentCallFailure::AuthorizationChanged)
+        ));
+        assert_eq!(server.seen_tokens().len(), count);
+        manual.list_tools().await.unwrap();
+        let next = grant
+            .connect_mcp_for_role(server.url.clone(), crate::SessionRole::Agent)
+            .await
+            .unwrap();
+        grant.revoke().await;
+        let count = server.seen_tokens().len();
+        assert!(matches!(
+            next.call_agent_tool("write".into(), Default::default())
+                .await,
+            Err(crate::AgentCallFailure::AuthorizationChanged)
+        ));
+        assert_eq!(server.seen_tokens().len(), count);
     }
 
     #[tokio::test]

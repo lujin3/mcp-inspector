@@ -16,6 +16,7 @@ use rmcp::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
+mod agent_oauth;
 pub mod oauth;
 pub mod oauth_loopback;
 pub mod oauth_transaction;
@@ -146,8 +147,24 @@ struct PendingServerRequest {
     sender: oneshot::Sender<ServerRequestResponse>,
 }
 
+/// Selected by the desktop entry point before the handshake, never by the peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRole {
+    Manual,
+    Agent,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RejectedServerRequest {
+    pub request_id: String,
+    pub method: &'static str,
+    pub reason: &'static str,
+}
+
 #[derive(Clone)]
 pub struct ServerRequestQueue {
+    role: SessionRole,
+    rejected: Arc<std::sync::Mutex<std::collections::VecDeque<RejectedServerRequest>>>,
     pending: Arc<Mutex<HashMap<String, PendingServerRequest>>>,
     events: broadcast::Sender<ServerRequestEvent>,
     cancellations: broadcast::Sender<ServerRequestCancelledEvent>,
@@ -161,6 +178,26 @@ impl ServerRequestQueue {
     }
 
     pub fn new_with_closing(closing: CancellationToken) -> Self {
+        Self::for_role(closing, SessionRole::Manual)
+    }
+
+    fn reject_agent_request(&self, id: &rmcp::model::RequestId, method: &'static str) -> bool {
+        if self.role != SessionRole::Agent {
+            return false;
+        }
+        let mut records = self.rejected.lock().unwrap();
+        if records.len() == 64 {
+            records.pop_front();
+        }
+        records.push_back(RejectedServerRequest {
+            request_id: id.to_string().chars().take(128).collect(),
+            method,
+            reason: "unsupported_on_agent_connection",
+        });
+        true
+    }
+
+    fn for_role(closing: CancellationToken, role: SessionRole) -> Self {
         let (events, _) = broadcast::channel(64);
         let (cancellations, _) = broadcast::channel(64);
         Self {
@@ -168,6 +205,8 @@ impl ServerRequestQueue {
             events,
             cancellations,
             closing,
+            role,
+            rejected: Default::default(),
             next_token: Arc::new(Mutex::new(0)),
         }
     }
@@ -329,6 +368,14 @@ fn validate_elicitation_content(schema: &ElicitationSchema, value: &Value) -> Re
     Ok(())
 }
 
+fn unsupported_agent_request() -> rmcp::model::ErrorData {
+    rmcp::model::ErrorData::new(
+        rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+        "Unsupported on Agent connection",
+        None,
+    )
+}
+
 impl ClientHandler for InspectorClient {
     fn get_info(&self) -> ClientConfig {
         self.config.clone()
@@ -348,11 +395,63 @@ impl ClientHandler for InspectorClient {
             .send(ResourceEvent::Updated { uri: params.uri });
     }
 
+    #[allow(deprecated)]
+    async fn list_roots(
+        &self,
+        ctx: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::ListRootsResult, rmcp::model::ErrorData> {
+        if self
+            .server_requests
+            .reject_agent_request(&ctx.id, "roots/list")
+        {
+            return Err(unsupported_agent_request());
+        }
+        Ok(Default::default())
+    }
+
+    #[allow(deprecated)]
+    async fn create_message(
+        &self,
+        _: rmcp::model::CreateMessageRequestParams,
+        ctx: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::CreateMessageResult, rmcp::model::ErrorData> {
+        if self
+            .server_requests
+            .reject_agent_request(&ctx.id, "sampling/createMessage")
+        {
+            return Err(unsupported_agent_request());
+        }
+        Err(rmcp::model::ErrorData::method_not_found::<
+            rmcp::model::CreateMessageRequestMethod,
+        >())
+    }
+
+    async fn on_custom_request(
+        &self,
+        req: rmcp::model::CustomRequest,
+        ctx: rmcp::service::RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::CustomResult, rmcp::model::ErrorData> {
+        if self.server_requests.reject_agent_request(&ctx.id, "custom") {
+            return Err(unsupported_agent_request());
+        }
+        Err(rmcp::model::ErrorData::new(
+            rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+            req.method,
+            None,
+        ))
+    }
+
     async fn create_elicitation(
         &self,
         request: ElicitRequestParams,
         context: rmcp::service::RequestContext<RoleClient>,
     ) -> Result<ElicitResult, rmcp::model::ErrorData> {
+        if self
+            .server_requests
+            .reject_agent_request(&context.id, "elicitation/create")
+        {
+            return Ok(ElicitResult::new(ElicitationAction::Decline));
+        }
         let (kind, payload, schema) = match request {
             ElicitRequestParams::FormElicitationParams {
                 message,
@@ -412,6 +511,7 @@ impl ClientHandler for InspectorClient {
 }
 
 pub struct McpSession {
+    agent_grant: Option<CancellationToken>,
     client: Mutex<Option<RunningService<RoleClient, InspectorClient>>>,
     negotiated: NegotiatedSession,
     subscriptions: Mutex<SubscriptionRegistry>,
@@ -581,6 +681,14 @@ fn error_with_detail(stage: &str, error: &rmcp::service::ClientInitializeError) 
 
 impl McpSession {
     pub async fn connect(url: String, headers: Vec<(String, String)>) -> Result<Self, String> {
+        Self::connect_for_role(url, headers, SessionRole::Manual).await
+    }
+
+    pub async fn connect_for_role(
+        url: String,
+        headers: Vec<(String, String)>,
+        role: SessionRole,
+    ) -> Result<Self, String> {
         let http_client = build_http_client_with_headers(&headers)?;
         let transport = StreamableHttpClientTransport::with_client(
             http_client,
@@ -590,7 +698,7 @@ impl McpSession {
         let client_info = config.client_info.clone();
         let (resource_events, _) = broadcast::channel(64);
         let closing = CancellationToken::new();
-        let server_requests = ServerRequestQueue::new_with_closing(closing.clone());
+        let server_requests = ServerRequestQueue::for_role(closing.clone(), role);
         let service =
             handshake_service(transport, resource_events.clone(), server_requests.clone())
                 .await
@@ -613,6 +721,7 @@ impl McpSession {
             client_info,
         };
         Ok(Self {
+            agent_grant: None,
             client: Mutex::new(Some(service)),
             negotiated,
             subscriptions: Mutex::new(SubscriptionRegistry::default()),
@@ -626,15 +735,47 @@ impl McpSession {
         url: String,
         client: rmcp::transport::AuthClient<Client>,
     ) -> Result<Self, String> {
+        Self::connect_oauth_for_role(url, client, SessionRole::Manual, CancellationToken::new())
+            .await
+    }
+
+    pub(crate) async fn connect_oauth_for_role(
+        url: String,
+        client: rmcp::transport::AuthClient<Client>,
+        role: SessionRole,
+        generation: CancellationToken,
+    ) -> Result<Self, String> {
+        if role == SessionRole::Agent {
+            Self::open_oauth_transport(
+                url,
+                agent_oauth::AgentOAuth(client, generation.clone()),
+                role,
+                Some(generation),
+            )
+            .await
+        } else {
+            Self::open_oauth_transport(url, client, role, None).await
+        }
+    }
+
+    async fn open_oauth_transport<
+        C: rmcp::transport::streamable_http_client::StreamableHttpClient + Sync,
+    >(
+        url: String,
+        client: C,
+        role: SessionRole,
+        agent_grant: Option<CancellationToken>,
+    ) -> Result<Self, String> {
         let transport = StreamableHttpClientTransport::with_client(
             client,
-            StreamableHttpClientTransportConfig::with_uri(url),
+            StreamableHttpClientTransportConfig::with_uri(url)
+                .reinit_on_expired_session(role == SessionRole::Manual),
         );
         let config = inspector_client_config();
         let client_info = config.client_info.clone();
         let (resource_events, _) = broadcast::channel(64);
         let closing = CancellationToken::new();
-        let server_requests = ServerRequestQueue::new_with_closing(closing.clone());
+        let server_requests = ServerRequestQueue::for_role(closing.clone(), role);
         let service =
             handshake_service(transport, resource_events.clone(), server_requests.clone())
                 .await
@@ -652,6 +793,7 @@ impl McpSession {
             client_info,
         };
         Ok(Self {
+            agent_grant,
             client: Mutex::new(Some(service)),
             negotiated,
             subscriptions: Mutex::new(SubscriptionRegistry::default()),
@@ -659,6 +801,10 @@ impl McpSession {
             server_requests,
             closing,
         })
+    }
+
+    pub fn agent_grant_invalid(&self) -> bool {
+        self.agent_grant.as_ref().is_some_and(|g| g.is_cancelled())
     }
 
     pub fn negotiated(&self) -> &NegotiatedSession {
@@ -790,6 +936,17 @@ impl McpSession {
 
     pub fn resource_events(&self) -> broadcast::Receiver<ResourceEvent> {
         self.resource_events.subscribe()
+    }
+
+    /// Bounded session-local diagnostics, without prompts, URLs or submitted content.
+    pub fn rejected_server_requests(&self) -> Vec<RejectedServerRequest> {
+        self.server_requests
+            .rejected
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn server_request_events(&self) -> broadcast::Receiver<ServerRequestEvent> {
@@ -1042,23 +1199,107 @@ impl McpSession {
         name: String,
         arguments: Option<Map<String, Value>>,
     ) -> Result<Value, McpCallError> {
-        let mut params = CallToolRequestParams::new(name);
-        if let Some(arguments) = arguments {
-            params = params.with_arguments(arguments);
-        }
-        let client = self.client.lock().await;
-        let service = client.as_ref().ok_or(McpCallError::Failed)?;
-        let result = service.call_tool(params).await.map_err(|error| {
+        let result = self.request_tool(name, arguments).await.map_err(|error| {
             let required_scope = error
-                .auth_challenge()
+                .as_ref()
+                .and_then(|e| e.auth_challenge())
                 .and_then(crate::oauth::required_scope_from_challenge);
-            if error.auth_challenge().is_some() && required_scope.is_some() {
+            if required_scope.is_some() {
                 McpCallError::InsufficientScope { required_scope }
             } else {
                 McpCallError::Failed
             }
         })?;
         serde_json::to_value(result).map_err(|_| McpCallError::Failed)
+    }
+
+    /// None means no live client was available before dispatch. After dispatch,
+    /// transport loss is not evidence that the server did not execute the tool.
+    async fn request_tool(
+        &self,
+        name: String,
+        arguments: Option<Map<String, Value>>,
+    ) -> Result<rmcp::model::CallToolResult, Option<rmcp::ServiceError>> {
+        let mut params = CallToolRequestParams::new(name);
+        if let Some(arguments) = arguments {
+            params = params.with_arguments(arguments);
+        }
+        let client = self.client.lock().await;
+        // Invalidation may have happened while this call was queued behind another.
+        if self.closing.is_cancelled() {
+            return Err(None);
+        }
+        let service = client.as_ref().ok_or(None)?;
+        service.call_tool(params).await.map_err(Some)
+    }
+
+    pub async fn call_agent_tool(
+        &self,
+        name: String,
+        arguments: Map<String, Value>,
+    ) -> Result<Value, AgentCallFailure> {
+        if self.agent_grant_invalid() {
+            return Err(AgentCallFailure::AuthorizationChanged);
+        }
+        let result = self
+            .request_tool(name, Some(arguments))
+            .await
+            .map_err(|e| match e {
+                _ if self.agent_grant_invalid() => AgentCallFailure::AuthorizationChanged,
+                None => AgentCallFailure::ConnectionFailed,
+                Some(rmcp::ServiceError::McpError(e)) => AgentCallFailure::ProtocolError {
+                    code: e.code.0,
+                    message: e.message.into_owned(),
+                },
+                Some(rmcp::ServiceError::TransportSend(ref e))
+                    if connect_failed(e.error.as_ref()) =>
+                {
+                    AgentCallFailure::ConnectionFailed
+                }
+                _ => AgentCallFailure::OutcomeUnknown,
+            })?;
+        let value = serde_json::to_value(result).map_err(|_| AgentCallFailure::OutcomeUnknown)?;
+        if value["isError"] == true {
+            return Err(AgentCallFailure::ToolError {
+                content: value["content"].clone(),
+                structured_content: value.get("structuredContent").cloned(),
+            });
+        }
+        Ok(value)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentCallFailure {
+    AuthorizationChanged,
+    ProtocolError {
+        code: i32,
+        message: String,
+    },
+    ToolError {
+        content: Value,
+        #[serde(rename = "structuredContent", skip_serializing_if = "Option::is_none")]
+        structured_content: Option<Value>,
+    },
+    ConnectionFailed,
+    OutcomeUnknown,
+}
+
+fn connect_failed(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    loop {
+        if error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_connect)
+            || matches!(error.downcast_ref::<StreamableHttpError<reqwest::Error>>(), Some(StreamableHttpError::Client(e)) if e.is_connect())
+        {
+            return true;
+        }
+        let Some(next) = error.source() else {
+            return false;
+        };
+        error = next;
     }
 }
 

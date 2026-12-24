@@ -2,9 +2,8 @@
   <section class="server-home" aria-labelledby="server-home-title">
     <header class="home-heading">
       <div>
-        <p class="eyebrow">连接管理</p>
         <h2 id="server-home-title">服务器</h2>
-        <p class="home-lede">选择一个目标，查看连接状态，然后继续调试。</p>
+        <p class="home-lede">连接服务器，检查工具、资源和提示词。</p>
       </div>
       <div class="heading-actions">
         <button type="button" class="btn primary" @click="openCreate">＋ 添加服务器</button>
@@ -14,13 +13,13 @@
     <div class="home-tools">
       <label class="search-wrap" for="server-search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
-        <input id="server-search" v-model="query" type="search" placeholder="按名称或地址搜索" />
+        <input id="server-search" v-model="query" aria-label="按名称或地址搜索服务器" type="search" placeholder="按名称或地址搜索" />
       </label>
-      <span class="home-count">{{ filtered.length }} / {{ configs.length }} 个配置</span>
+      <span class="home-count">{{ query.trim() ? `匹配 ${filtered.length} / ${configs.length} 台` : `共 ${configs.length} 台服务器` }}</span>
     </div>
     <p v-if="actionError" role="alert" class="home-error">{{ actionError }}</p>
     <div v-if="configs.length === 0" class="home-empty">
-      <div class="empty-mark" aria-hidden="true">⌕</div>
+      <div class="empty-mark" aria-hidden="true"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M6 6.5h3m-3 11h3"/></svg></div>
       <h3>还没有服务器</h3><p>添加一个 Streamable HTTP MCP Server 开始调试。</p>
       <button type="button" class="btn primary" @click="openCreate">添加第一台服务器</button>
     </div>
@@ -238,7 +237,6 @@ function removeConfirmed() {
 
 <style scoped>
 .server-home { padding: 34px 32px 60px; max-width: 1240px; margin: 0 auto; color: var(--text-primary); }
-.eyebrow { margin: 0 0 6px; color: var(--primary-color); font-size: 13px; font-weight: 400; letter-spacing: .11em; }
 .home-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
 .home-heading h2 { margin: 0 0 7px; font-size: 28px; font-weight: 700; letter-spacing: -.04em; line-height: 1.3; }
 .home-lede { margin: 0; max-width: 520px; color: var(--text-secondary); font-size: 14px; }
@@ -251,16 +249,16 @@ function removeConfirmed() {
 .btn { cursor: pointer; border: 1px solid var(--border-subtle); border-radius: 9px; padding: 8px 14px; background: var(--bg-card); color: var(--text-primary); font-weight: 600; font-size: 14px; }
 .btn:hover { border-color: var(--border-light); background: var(--bg-card-hover); }
 .server-home .btn:disabled { cursor:not-allowed; opacity:1; background:var(--workspace-chip); color:#94a3b8; border-color:var(--border-subtle); }
-.btn.primary { border-color: var(--button-blue); color: var(--button-blue); background: var(--button-blue-bg); }
-.btn.primary:hover:not(:disabled) { border-color: var(--button-blue-hover); color: var(--button-blue-hover); }
+.btn.primary { border-color: transparent; color: var(--on-primary); background: var(--primary-color); }
+.btn.primary:hover:not(:disabled) { background: var(--primary-hover); color: var(--on-primary); }
 .btn.small { padding: 6px 11px; font-size: 14px; }
 .btn.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, var(--border-subtle)); }
 .btn.danger:hover { background: var(--error-bg); }
 
-.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; align-items: stretch; }
-.server-card { display:flex; flex-direction:column; padding:20px; position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-card); }
-.server-card.active { border-color: #BFDBFE; box-shadow: 0 6px 20px rgb(59 130 246 / .10); }
-.server-card:not(.active):hover { border-color: var(--primary-color); }
+.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; }
+.server-card { display: flex; position: relative; min-width: 0; padding: 20px; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-card); }
+.server-card.active { box-shadow: inset 3px 0 var(--status-dot); }
+.server-card:hover { background: var(--bg-card-hover); }
 .heading-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .edit-wrap { position:relative; z-index:1; }
 .edit-wrap[tabindex] { cursor:not-allowed; }
@@ -272,7 +270,7 @@ function removeConfirmed() {
 .card-open::after { content:""; position:absolute; inset:0; border-radius:14px; }
 .server-card:has(.card-open:focus-visible) { outline:2px solid var(--primary-color); outline-offset:2px; }
 .delete-action { margin-right:auto; }
-.card-main { display:flex; flex:1; flex-direction:column; }
+.card-main { display: flex; flex: 1; min-width: 0; flex-direction: column; }
 .card-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
 .server-name { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .server-name h3 { margin: 0; overflow-wrap: anywhere; font-size: 18px; }
@@ -280,9 +278,9 @@ function removeConfirmed() {
 .status-dot.connected { background: var(--status-dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-dot) 25%, transparent); }
 .status-dot.connecting { background: var(--warning); box-shadow: 0 0 0 4px var(--warning-bg); animation: pulse 1.6s ease-in-out infinite; }
 .status-dot.error { background: var(--error); box-shadow: 0 0 0 4px var(--error-bg); }
-.card-meta { display:flex; flex-wrap:wrap; margin:8px 0 16px; gap:4px 12px; color:var(--text-muted); font-size:13px; }
-.card-url { position:relative; z-index:1; align-self:flex-start; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; color:var(--text-secondary); margin-top:14px; font-size:12.5px; line-height:1.5; overflow-wrap:anywhere; font-family: var(--font-mono); }
-.card-status-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:auto; padding-top:12px; border-top:1px solid var(--border-subtle); }
+.card-meta { display:flex; flex-wrap:wrap; margin:0 0 16px; gap:4px 12px; color:var(--text-muted); font-size:13px; }
+.card-url { position:relative; z-index:1; align-self:flex-start; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; color:var(--text-secondary); margin:14px 0 5px; font-size:12.5px; line-height:1.5; overflow-wrap:anywhere; font-family: var(--font-mono); }
+.card-status-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:auto; padding-top:12px; border-top:1px solid var(--border-subtle); }
 .status-label { flex:none; white-space:nowrap; padding:3px 9px; border:0; border-radius:var(--radius-full); background:var(--panel-bg-subtle); display:inline-flex; align-items:center; gap:9px; color:var(--text-secondary); font-size:13px; font-weight:400; }
 .status-label.connected { background:var(--success-bg); color: var(--success); }
 .status-label.connecting { color: var(--warning); }
@@ -291,9 +289,10 @@ function removeConfirmed() {
 .active-note { font-size: 13px; color: var(--text-dim); }
 .active-note { margin-top: 16px; }
 .home-error { margin: 0 0 14px; color: var(--error); overflow-wrap: anywhere; }
-.home-empty { text-align: center; padding: 72px 24px; border: 1px dashed var(--border-light); border-radius: 14px; }
+.home-empty { text-align: center; padding: 72px 24px; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-card); }
 .empty-mark { width: 46px; height: 46px; display: grid; place-items: center; margin: 0 auto 14px; border: 1px solid color-mix(in srgb, var(--primary-color) 40%, transparent); border-radius: 12px; color: var(--primary-color); background: var(--badge-bg); font-family: var(--font-sans); font-size: 14px; }
 .home-empty h3 { margin-bottom: 6px; }
+.server-home :is(button, input):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .home-empty p { margin: 0 auto 18px; max-width: 380px; color: var(--text-secondary); font-size: 13px; }
 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 31, 35, .42); display: flex; justify-content: center; align-items: center; z-index: 500; padding: 20px; }
@@ -339,8 +338,7 @@ function removeConfirmed() {
   .home-tools { flex-direction: column; align-items: stretch; gap: 8px; }
   .search-wrap { max-width: none; }
   .home-count { align-self: flex-end; }
-  .server-grid { grid-template-columns: 1fr; }
-  .card-status-row { gap: 9px; }
+  .card-head { flex-wrap: wrap; }
   .card-actions { justify-content: stretch; }
   .card-actions .btn { flex: 1; }
 }
