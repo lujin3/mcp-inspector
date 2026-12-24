@@ -12,9 +12,6 @@
       "allow": [
         {
           "url": "https://github.com/*"
-        },
-        {
-          "url": "https://linux.do/*"
         }
       ]
     }
