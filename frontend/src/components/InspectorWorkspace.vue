@@ -1,7 +1,7 @@
 <template>
   <section :class="pending ? 'pending-workspace' : 'inspector-workspace'" :aria-label="`${serverName} 调试工作台`">
     <header class="workspace-header">
-      <button type="button" class="back" :title="pending ? '返回服务器列表' : '返回列表，保持连接'" @click="$emit('back')" aria-label="返回服务器列表">←<span class="sr-only"> 返回服务器列表</span></button>
+      <button type="button" class="back" :title="pending ? '返回服务器列表' : '返回列表，保持连接'" @click="$emit('back')" aria-label="返回服务器列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></svg><span class="sr-only"> 返回服务器列表</span></button>
       <div class="title-row">
         <ServerAvatar :name="serverName" />
         <h2>{{ serverName }}</h2>
@@ -149,8 +149,9 @@ function tabCount(tab: InspectorTab) {
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border-subtle);
 }
-.back { grid-area: back; justify-self: start; border: 0; background: transparent; color: var(--text-secondary); padding: 4px 8px 4px 0; font-size: 14px; }
-.back:hover:not(:disabled) { color: var(--primary-color); background: transparent; }
+.back { grid-area: back; justify-self: start; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-card); color: var(--text-secondary); padding: 0; cursor: pointer; transition: color .15s, border-color .15s, background .15s; }
+.back svg { width: 18px; height: 18px; }
+.back:hover:not(:disabled) { color: var(--primary-color); border-color: var(--primary-color); background: var(--primary-soft); }
 .title-row { grid-area: title; min-width: 0; display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 .title-row h2 { margin: 0; overflow-wrap: anywhere; font-size: 20px; line-height: 1.3; font-weight: 600; }
 .connected-badge { display:inline-flex; align-items:center; gap:9px; padding:4px 11px; border-radius:var(--radius-full); background:var(--success-bg); color:var(--success); font-size:13px; font-weight:400; }

@@ -1,6 +1,6 @@
 <template>
   <section class="connection-view" :class="{ embedded }" :aria-labelledby="embedded ? undefined : 'connection-title'" :aria-label="embedded ? '连接状态' : undefined">
-    <button v-if="!embedded && !headersOnly" type="button" class="back" @click="$emit('back')">← 返回服务器</button>
+    <button v-if="!embedded && !headersOnly" type="button" class="back" @click="$emit('back')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></svg><span>返回服务器</span></button>
     <div class="connection-card">
       <p v-if="!headersOnly" class="connection-eyebrow">连接 MCP Server</p>
       <h2 v-if="!embedded && !headersOnly" id="connection-title" class="connection-title">{{ config.name }}</h2>
@@ -84,8 +84,9 @@ function oauthClass(index: number) {
 
 <style scoped>
 .connection-view { max-width: 560px; margin: 0 auto; padding: 30px 20px; }
-.back { border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; margin-bottom: 16px; font-size: 14px; }
-.back:hover { color: var(--primary-color); }
+.back { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-card); color: var(--text-secondary); cursor: pointer; margin-bottom: 16px; padding: 7px 12px 7px 8px; font-size: 14px; transition: color .15s, border-color .15s, background .15s; }
+.back svg { width: 16px; height: 16px; }
+.back:hover { color: var(--primary-color); border-color: var(--primary-color); background: var(--primary-soft); }
 .connection-card { padding: 24px; background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; }
 .connection-eyebrow { margin: 0 0 7px; color: var(--primary-color); font-size: 13px; font-weight: 400; letter-spacing: .11em; }
 .connection-title { margin: 0 0 7px; overflow-wrap: anywhere; font-size: 28px; letter-spacing: -.02em; font-weight: 700; }
