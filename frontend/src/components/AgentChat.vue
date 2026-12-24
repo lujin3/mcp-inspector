@@ -32,7 +32,7 @@ function flush(){clearTimeout(timer);save()}window.addEventListener('pagehide',f
         <small v-if="renamingId!==t.id && t.createdAt != null && threads.some(other=>other.id!==t.id && other.title===t.title)">
           {{ new Date(t.createdAt).toLocaleString() }}
         </small>
-        <span v-if="deletingId===t.id" class="delete-confirm"><span class="dc-label">删除这个对话？</span>
+        <span v-if="deletingId===t.id" class="delete-confirm">
           <button type="button" class="dc-yes" @click.stop="removeThread(t)">确认删除</button>
           <button type="button" @click.stop="deletingId=''">取消</button>
         </span>
