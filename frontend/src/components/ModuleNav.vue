@@ -94,4 +94,14 @@ const modules = [
 .module-nav .nav-toggle svg{width:24px;height:24px;padding:0}
 .module-nav.collapsed{width:4.25rem;padding-inline:.625rem}
 .module-nav.collapsed>button{justify-content:center;padding-inline:0}
+
+/* 左侧菜单收紧 */
+.module-nav{width:10rem;padding-inline:.625rem}
+.nav-brand{min-height:52px;margin-bottom:.75rem}
+.nav-brand img{width:28px;height:28px;border-radius:9px}
+.module-nav>button{min-height:42px;padding:.4375rem .5625rem;gap:.625rem;font-size:.875rem}
+.module-nav>button svg{width:26px;height:26px;padding:5px;border-radius:8px}
+.module-nav .nav-toggle{min-width:32px;min-height:32px}
+.module-nav .nav-toggle svg{width:21px;height:21px}
+.module-nav.collapsed{width:3.75rem;padding-inline:.5rem}
 </style>
