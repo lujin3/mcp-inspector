@@ -69,4 +69,15 @@ const modules = [
 .module-nav button[aria-current]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--primary-color) 25%,transparent)}
 .nav-brand img{border-radius:8px;box-shadow:0 3px 10px color-mix(in srgb,var(--primary-color) 28%,transparent)}
 
+
+.module-nav{padding-inline:.75rem;gap:.375rem}
+.module-nav button{position:relative;min-height:44px;border-radius:12px;transition:background .15s,color .15s,transform .15s}
+.module-nav button svg{width:20px;height:20px;padding:5px;border-radius:9px;background:var(--workspace-chip);color:var(--text-secondary);transition:background .15s,color .15s}
+.module-nav button:hover{transform:translateX(2px)}
+.module-nav button:hover svg{color:var(--text-primary)}
+.module-nav button[aria-current]{background:linear-gradient(90deg,var(--primary-soft),transparent)}
+.module-nav button[aria-current]::before{content:"";position:absolute;left:-.75rem;top:10px;bottom:10px;width:4px;border-radius:0 4px 4px 0;background:var(--primary-color)}
+.module-nav button[aria-current] svg{background:var(--primary-color);color:var(--on-primary);box-shadow:0 4px 10px color-mix(in srgb,var(--primary-color) 30%,transparent)}
+.module-nav.collapsed button:hover{transform:none}
+.module-nav.collapsed button[aria-current]::before{left:-.4rem}
 </style>
