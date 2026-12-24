@@ -1,7 +1,7 @@
 # MCP Inspector
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)
+![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)
 ![Tauri](https://img.shields.io/badge/Tauri-v2-orange.svg)
 ![Vue](https://img.shields.io/badge/Vue-3-success.svg)
 ![Rust](https://img.shields.io/badge/Rust-2024-dea584.svg)
@@ -44,13 +44,13 @@
 
 ## 📥 下载安装包
 
-在 [GitHub Releases](https://github.com/lujin3/mcp-inspector/releases) 展开 **Assets**，按系统选择（以 v1.0.1 为例）：
+在 [GitHub Releases](https://github.com/lujin3/mcp-inspector/releases) 展开 **Assets**，按系统选择（以 v1.1.0 为例）：
 
 | 系统 / 类型 | 下载文件名 |
 | --- | --- |
-| Windows x64 · 安装版 | `mcp-inspector-1.0.1-windows-x64.msi` |
-| Windows x64 · 免安装版 | `mcp-inspector-1.0.1-windows-x64.exe` |
-| Debian / Ubuntu x64 | `mcp-inspector-1.0.1-linux-x64.deb` |
+| Windows x64 · 安装版 | `mcp-inspector-1.1.0-windows-x64.msi` |
+| Windows x64 · 免安装版 | `mcp-inspector-1.1.0-windows-x64.exe` |
+| Debian / Ubuntu x64 | `mcp-inspector-1.1.0-linux-x64.deb` |
 
 本版本暂不提供 macOS 安装包。Windows 免安装版需系统已有 Microsoft Edge WebView2 Runtime，缺失时改用 MSI。推送版本标签后，Windows 与 Linux 三个发布文件全部构建成功才会公开正式版；手动运行工作流只生成构建产物。
 
@@ -120,7 +120,7 @@ npm run build --prefix frontend
 
 ## 📝 更新日志
 
-### 未发布
+### v1.1.0
 - 新增 Rig Agent 对话调试：多 MCP 服务器卡片勾选绑定、工具调用卡片、流式与停止、对话历史行内重命名/删除。
 - 新增模型管理：端点配置、模型发现与测试、接口格式自动识别。
 - 新增桌面托盘驻留；全项目 UI 统一美化（导航、顶栏、卡片、状态徽章）。
