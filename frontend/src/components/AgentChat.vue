@@ -25,14 +25,14 @@ function flush(){clearTimeout(timer);save()}window.addEventListener('pagehide',f
       <p>最近对话</p>
       <div class="history-scroll">
       <div v-for="t in threads" :key="t.id" data-thread role="button" tabindex="0" :title="t.title"
-        :aria-current="active===t.id?'page':undefined" @click="select(t.id)" @keydown.enter="select(t.id)">
+        :class="{confirming:deletingId===t.id}" :aria-current="active===t.id?'page':undefined" @click="select(t.id)" @keydown.enter="select(t.id)">
         <input v-if="renamingId===t.id" v-model="name" class="rename-input" aria-label="对话名称" maxlength="80"
           @click.stop @keydown.enter.stop="commitRename(t)" @keydown.esc.stop="renamingId=''" @blur="commitRename(t)">
         <span v-else>{{ t.title }}</span>
         <small v-if="renamingId!==t.id && t.createdAt != null && threads.some(other=>other.id!==t.id && other.title===t.title)">
           {{ new Date(t.createdAt).toLocaleString() }}
         </small>
-        <span v-if="deletingId===t.id" class="delete-confirm">删除？
+        <span v-if="deletingId===t.id" class="delete-confirm"><span class="dc-label">删除这个对话？</span>
           <button type="button" class="dc-yes" @click.stop="removeThread(t)">确认删除</button>
           <button type="button" @click.stop="deletingId=''">取消</button>
         </span>
@@ -112,4 +112,8 @@ h1 { flex:1; font-size:18px; font-weight:600; }
 .delete-confirm{display:inline-flex;align-items:center;gap:4px;flex:none;margin-left:auto;font-size:12px;color:var(--error)}
 .delete-confirm button{border:1px solid var(--border-subtle);background:#fff;border-radius:6px;padding:2px 8px;min-height:24px;font-size:12px;cursor:pointer}
 .delete-confirm .dc-yes{background:var(--error);border-color:var(--error);color:#fff}
+
+[data-thread].confirming>span:first-child,[data-thread].confirming small{display:none}
+.delete-confirm{margin-left:0;width:100%;justify-content:flex-end}
+.delete-confirm .dc-label{margin-right:auto;color:var(--text-primary);font-size:13px}
 </style>
