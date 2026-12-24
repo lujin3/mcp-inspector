@@ -129,6 +129,12 @@ npm run build --prefix frontend
 ### v1.0.0（正式版）
 - 编辑服务器可逐行显示/隐藏敏感请求头；更新应用图标与界面截图。
 
+## 🙏 致谢
+
+感谢 MCP 官方 Inspector 为本项目的工具、资源与提示词调试流程提供参考。感谢 MCP Rust SDK（rmcp）、Tauri 和 Vue 的维护者：本项目分别使用这些项目连接 MCP 服务器、构建桌面应用和实现调试界面。
+
+感谢 [LINUX DO](https://linux.do) 社区。
+
 ## 📄 作者与许可证
 
 MCP Inspector 由 lujin 开发，源代码见 [GitHub 仓库](https://github.com/lujin3/mcp-inspector)。
