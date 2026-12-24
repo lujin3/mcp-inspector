@@ -2612,7 +2612,7 @@ dependencies = [
 
 [[package]]
 name = "mcp_inspector"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "agent-runtime",
  "keyring",
