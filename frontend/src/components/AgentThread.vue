@@ -123,7 +123,7 @@ onUnmounted(() => { void reset(); });
     <div v-if="!turns.length" class="thread-empty"><svg aria-hidden="true" viewBox="0 0 32 32" width="46" height="46" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M7 5h18a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H13l-7 5v-5a3 3 0 0 1-2-3V8a3 3 0 0 1 3-3Z"/><path d="M10 12h12m-12 5h8"/></svg><h3>开始对话调试</h3><p>{{ selected ? "直接提问，或选择 MCP 服务器让模型使用工具。" : "先选择模型配置，再发送第一条消息。" }}</p><button v-if="!selected" type="button" @click="profiles.length ? emit('drawer',true) : emit('manage')">{{ profiles.length ? '选择模型' : '添加模型配置' }}</button></div>
     <article v-for="(turn, index) in turns" :key="index">
       <div class="question" aria-label="用户消息"><p class="message">{{ turn.prompt }}</p></div>
-      <div class="reply-by"><span aria-hidden="true">✦</span>{{ turn.modelName || '助手' }}</div>
+      <div class="reply-by"><span aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0V8ZM12 17v5"/></svg></span>{{ turn.modelName || '助手' }}</div>
       <ToolCallCard v-for="(call,n) in turn.calls" :key="call.callId+':'+n"
         :call="call" :server="serverName(call.serverConfigId)" />
       <div v-if="turn.text" class="markdown" v-html="renderChatMarkdown(turn.text)"></div>
