@@ -139,4 +139,7 @@ summary b {width:48px;text-align:center;border-radius:4px}
 pre {white-space:pre-wrap;overflow-wrap:anywhere}
 .jump {position:absolute;right:20px;bottom:12px;background:var(--bg-card);border:1px solid var(--border-subtle);box-shadow:var(--shadow-sm);color:var(--primary-color)}
 footer {border-top:1px solid var(--border-subtle);font-size:13px}
+
+:where(section,article,li,.card,.panel){transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
+
 </style>

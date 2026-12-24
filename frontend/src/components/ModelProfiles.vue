@@ -253,4 +253,16 @@ input,select { background:var(--input-bg); color:var(--text-primary); border-col
   .model-line { flex-wrap:wrap; }
   .model-line input { flex-basis:10rem; }
 }
+
+.page-head h1{display:flex;align-items:center;gap:12px}
+.page-head h1::before{content:"";width:6px;height:30px;border-radius:3px;background:linear-gradient(180deg,#60a5fa,var(--primary-color))}
+.profiles,.empty{border-radius:18px;overflow:hidden;box-shadow:0 8px 28px rgba(15,23,42,.07)}
+.profile-row{transition:background .15s}
+.profile-row:hover{background:color-mix(in srgb,var(--primary-color) 4%,var(--bg-card))}
+.avatar{width:44px;height:44px;border-radius:14px;color:#fff;background:linear-gradient(135deg,var(--primary-color),#60a5fa);box-shadow:0 4px 12px color-mix(in srgb,var(--primary-color) 30%,transparent)}
+button.primary{box-shadow:0 4px 14px color-mix(in srgb,var(--primary-color) 30%,transparent)}
+dialog{border-radius:20px 0 0 20px}
+fieldset{border-radius:16px;box-shadow:var(--shadow-sm)}
+legend{color:var(--primary-color)}
+.test-result.success{background:var(--success-bg);border:1px solid color-mix(in srgb,var(--success) 35%,transparent);border-radius:9px;padding:8px 12px}
 </style>
