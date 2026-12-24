@@ -116,4 +116,7 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 }
 .connection-view.embedded { max-width: none; padding: 0; }
 .embedded .connection-card { border: 0; padding: 0; }
+
+:where(section,article,li,.card,.panel){transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
+
 </style>

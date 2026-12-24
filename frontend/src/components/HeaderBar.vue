@@ -89,4 +89,8 @@ const context = computed(() => {
   .header-inner { padding: 0 16px; min-height: 54px; }
   .page-context { display: none; }
 }
+
+.header{background:color-mix(in srgb,var(--bg-card) 86%,transparent);backdrop-filter:blur(12px)}
+.logo{border-radius:10px;box-shadow:0 4px 12px color-mix(in srgb,var(--primary-color) 28%,transparent)}
+
 </style>
