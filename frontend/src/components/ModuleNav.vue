@@ -110,4 +110,9 @@ const modules = [
 .nav-brand img{flex:none}
 .nav-brand span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .module-nav .nav-toggle{flex:none;margin-inline-start:auto}
+
+/* 品牌文字完整显示 */
+.module-nav{width:10.75rem}
+.nav-brand img{width:26px;height:26px}
+.nav-brand{font-size:.9rem;gap:.4375rem}
 </style>
