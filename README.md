@@ -34,11 +34,10 @@
 
 ## 📸 界面预览
 
-<div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-  <img src="./images/ScreenShot_2026-12-22_164200_195.png" alt="MCP Inspector 桌面界面截图 1" style="border-radius: 8px; border: 1px solid #eee;">
-  <img src="./images/ScreenShot_2026-12-22_164234_029.png" alt="MCP Inspector 桌面界面截图 2" style="border-radius: 8px; border: 1px solid #eee;">
-  <img src="./images/ScreenShot_2026-12-22_164347_778.png" alt="MCP Inspector 桌面界面截图 3" style="border-radius: 8px; border: 1px solid #eee;">
-</div>
+| MCP 服务器 | Agent 对话调试 | 模型管理 |
+| :---: | :---: | :---: |
+| ![MCP 服务器卡片首页](./images/ui-servers.svg) | ![Agent 对话调试](./images/ui-chat.svg) | ![模型管理](./images/ui-models.svg) |
+| 卡片管理多个服务器，状态徽章一目了然 | 多服务器绑定、工具调用卡片、设置可收起 | 模型端点配置、发现与连通性测试 |
 
 ## 📥 下载安装包
 
