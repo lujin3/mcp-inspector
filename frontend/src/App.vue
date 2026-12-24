@@ -4,7 +4,7 @@
     <HeaderBar v-if="section==='inspector'" :context="view" :server-name="(view==='connection' ? pendingConfig : activeConfig)?.name"/>
     <main v-if="agentOpened" v-show="section==='chat'" id="agent-pane" class="main-content"><AgentChat :counts="activeConfig && !listErrors.tools ? { [activeConfig.id]: tools.length } : {}" :configs="connectionConfigs" :revision="revision" @manage="navigate('models')"/></main>
     <ModelProfiles v-if="section==='models'" @changed="revision++"/>
-    <main v-if="section==='about'" class="recovery"><h1>关于 MCP Inspector</h1><p>版本 {{version}}</p><p>MCP 服务器调试与工具对话工作台</p><p>MIT License</p></main>
+    <AboutPage v-if="section==='about'"/>
     <main v-show="section==='inspector'" class="main-content">
       <ServerHome
         v-if="view === 'home'"
@@ -95,7 +95,7 @@ import { connectionIssue } from '@/utils/connectionIssue';
 import OAuthProgress from './components/OAuthProgress.vue';
 import ModuleNav from './components/ModuleNav.vue';
 import ModelProfiles from './components/ModelProfiles.vue';
-import {version} from '../../src-tauri/tauri.conf.json';
+import AboutPage from './components/AboutPage.vue';
 import AgentChat from './components/AgentChat.vue';
 import HeaderBar from './components/HeaderBar.vue';
 import ServerHome from './components/ServerHome.vue';
