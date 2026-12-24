@@ -342,4 +342,7 @@ function removeConfirmed() {
   .card-actions { justify-content: stretch; }
   .card-actions .btn { flex: 1; }
 }
+
+:where(section,article,li,.card,.panel){transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
+
 </style>

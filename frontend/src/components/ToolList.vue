@@ -1133,4 +1133,7 @@ function handleCall(tool: Tool) {
   .output-pane { min-height:0; }
 }
 .result-rpc-error, .error-list strong { font: 400 12.5px/1.5 var(--font-mono); }
+
+:where(section,article,li,.card,.panel){transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
+
 </style>

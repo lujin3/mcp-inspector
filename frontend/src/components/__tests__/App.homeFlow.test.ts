@@ -170,7 +170,7 @@ it('keeps a pending Agent turn bound to Alpha while the manual workspace switche
   toggle.click(); await nextTick();
   const pane = root.querySelector<HTMLElement>('#agent-pane')!;
   await vi.waitFor(() => expect(pane.textContent).toContain('local fixture'));
-  pane.querySelector<HTMLInputElement>('input[type=checkbox][value=a]')!.click();
+  pane.querySelector<HTMLElement>('.server-row')!.click();
   await setInput('#agent-pane textarea', 'agent-only-question');
   pane.querySelector('textarea')!.form!.dispatchEvent(new Event('submit',{cancelable:true}));
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
