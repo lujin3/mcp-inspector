@@ -104,4 +104,10 @@ const modules = [
 .module-nav .nav-toggle{min-width:32px;min-height:32px}
 .module-nav .nav-toggle svg{width:21px;height:21px}
 .module-nav.collapsed{width:3.75rem;padding-inline:.5rem}
+
+/* 品牌行防溢出：收起图标完整显示 */
+.nav-brand{gap:.5rem;padding:0 .25rem;font-size:.95rem}
+.nav-brand img{flex:none}
+.nav-brand span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.module-nav .nav-toggle{flex:none;margin-inline-start:auto}
 </style>
