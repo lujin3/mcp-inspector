@@ -63,4 +63,10 @@ const modules = [
 .module-nav.collapsed { width:3.5rem; padding-inline:.4rem; }
 .collapsed .nav-brand, .collapsed > button { justify-content:center; padding-inline:0; }
 .collapsed .nav-toggle { width:100%; margin:0; }
+
+.module-nav{background:linear-gradient(180deg,color-mix(in srgb,var(--primary-color) 5%,var(--bg-card)),var(--bg-card) 240px)}
+.module-nav button{border-radius:10px}
+.module-nav button[aria-current]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--primary-color) 25%,transparent)}
+.nav-brand img{border-radius:8px;box-shadow:0 3px 10px color-mix(in srgb,var(--primary-color) 28%,transparent)}
+
 </style>
