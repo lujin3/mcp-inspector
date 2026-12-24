@@ -1,6 +1,6 @@
 [package]
 name = "mcp_inspector"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 description = "Tauri backend for the MCP Inspector"
 authors = ["lujin <lujin@example.com>"]
@@ -10,7 +10,11 @@ name = "mcp_inspector_backend"
 crate-type = ["cdylib", "rlib", "staticlib"]
 
 [dependencies]
-tauri = { version = "2", features = [] }
+keyring = { version = "=3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+uuid = { version = "1", features = ["v4"] }
+tokio-util = {version="0.7",features= ["rt"] }
+agent-runtime = { path = "../crates/agent-runtime" }
+tauri = { version = "2", features = ["tray-icon"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros"] }
 mcp-core = { path = "../crates/mcp-core" }
 serde = { version = "1.0", features = ["derive"] }
@@ -20,7 +24,15 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tauri-plugin-opener = "2"
 
+reqwest = { version = "0.13", default-features = false }
+rig-agent = "=0.42.0"
+rig-core = "=0.42.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.7"
+
 [dev-dependencies]
+wiremock = "0.6"
 tempfile = "3"
 
 [build-dependencies]

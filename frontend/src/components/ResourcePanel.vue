@@ -160,4 +160,7 @@ button:disabled { opacity: .48; cursor: not-allowed; }
   border-radius: var(--radius-full);
   font-family: var(--font-sans);
 }
+
+:where(section,article,li,.card,.panel){transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
+
 </style>

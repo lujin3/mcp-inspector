@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" font-family="Microsoft YaHei,PingFang SC,sans-serif">
+<rect width="1200" height="760" fill="#f8fafc"/>
+<rect width="1200" height="220" fill="#eef4ff"/>
+<rect width="176" height="760" fill="#ffffff"/>
+<rect x="176" width="1" height="760" fill="#e2e8f0"/>
+<rect x="20" y="18" width="34" height="34" rx="11" fill="#2563eb"/>
+<text x="37" y="42" font-size="16" font-weight="700" fill="#fff" text-anchor="middle">M</text>
+<text x="64" y="41" font-size="15" font-weight="700" fill="#0f172a">Inspector</text>
+<rect x="24" y="101" width="26" height="26" rx="9" fill="#f1f5f9"/><text x="62" y="120" font-size="14" fill="#64748b">MCP</text>
+<rect x="12" y="146" width="152" height="44" rx="12" fill="#e8effd"/><rect x="0" y="156" width="4" height="24" rx="2" fill="#2563eb"/><rect x="24" y="155" width="26" height="26" rx="9" fill="#2563eb"/><text x="62" y="174" font-size="14" font-weight="700" fill="#2563eb">对话调试</text>
+<rect x="24" y="209" width="26" height="26" rx="9" fill="#f1f5f9"/><text x="62" y="228" font-size="14" fill="#64748b">模型管理</text>
+<rect x="24" y="709" width="26" height="26" rx="9" fill="#f1f5f9"/><text x="62" y="728" font-size="14" fill="#64748b">关于</text>
+
+<rect x="177" width="248" height="760" fill="#f8fafc"/><rect x="425" width="1" height="760" fill="#e2e8f0"/>
+<rect x="193" y="16" width="216" height="40" rx="10" fill="#fff" stroke="#e2e8f0"/><text x="301" y="42" font-size="14" text-anchor="middle" fill="#0f172a">＋ 新建对话</text>
+<text x="193" y="92" font-size="12" font-weight="700" fill="#64748b">最近对话</text>
+<rect x="185" y="104" width="232" height="42" rx="10" fill="#e8effd"/><text x="197" y="131" font-size="14" font-weight="700" fill="#2563eb">查一下空压站的比功率</text>
+<text x="197" y="178" font-size="14" fill="#0f172a">单位产值电耗为什么涨了</text>
+<rect x="426" width="470" height="760" fill="#fff"/>
+<text x="450" y="42" font-size="18" font-weight="700" fill="#0f172a">查一下空压站的比功率</text>
+<rect x="560" y="80" width="312" height="44" rx="16" fill="#e8effd"/><text x="576" y="108" font-size="14" fill="#0f172a">查一下一号空压站上个月的比功率</text>
+<rect x="450" y="148" width="24" height="24" rx="8" fill="#e8effd"/><text x="486" y="166" font-size="14" font-weight="700" fill="#0f172a">deepseek-flash</text>
+<rect x="450" y="186" width="422" height="150" rx="18" fill="#fff" stroke="#e2e8f0"/>
+<circle cx="474" cy="210" r="5" fill="#16a34a"/><text x="492" y="215" font-size="13" font-weight="700" font-family="Consolas,monospace" fill="#0f172a">get_usage</text>
+<text x="586" y="215" font-size="12" fill="#64748b">energy-mcp</text><text x="800" y="215" font-size="12" fill="#64748b">成功 182 ms</text>
+<rect x="466" y="232" width="390" height="40" rx="8" fill="#f8fafc"/><text x="478" y="257" font-size="12" font-family="Consolas,monospace" fill="#334155">{ "meter": "M-AIR-E01", "period": "2026-11" }</text>
+<rect x="466" y="282" width="390" height="40" rx="8" fill="#f8fafc"/><text x="478" y="307" font-size="12" font-family="Consolas,monospace" fill="#334155">{ "electricity_kwh": 216534.67 }</text>
+<text x="450" y="376" font-size="15" fill="#0f172a">比功率 7.3 kW/(m³/min)，超过目标 6.5，</text>
+<text x="450" y="402" font-size="15" fill="#0f172a">判定为疑似异常，先观察复查。</text>
+<rect x="450" y="640" width="422" height="92" rx="18" fill="#fff" stroke="#e2e8f0"/>
+<text x="466" y="672" font-size="14" fill="#94a3b8">输入问题，或继续追问</text>
+<rect x="792" y="692" width="64" height="30" rx="9" fill="#2563eb"/><text x="824" y="712" font-size="13" fill="#fff" text-anchor="middle">发送</text>
+<rect x="896" width="304" height="760" fill="#f8fafc"/><rect x="896" width="1" height="760" fill="#e2e8f0"/>
+<text x="920" y="42" font-size="16" font-weight="700" fill="#0f172a">对话设置</text>
+<text x="920" y="96" font-size="14" font-weight="700" fill="#0f172a">模型配置</text>
+<rect x="920" y="108" width="256" height="38" rx="10" fill="#fff" stroke="#e2e8f0"/><text x="932" y="132" font-size="13" fill="#0f172a">DeepSeek · deepseek-flash</text>
+<text x="920" y="186" font-size="14" font-weight="700" fill="#0f172a">MCP 服务器</text>
+<rect x="920" y="200" width="256" height="104" rx="12" fill="#e8effd" stroke="#2563eb"/>
+<rect x="932" y="212" width="44" height="44" rx="14" fill="#2563eb"/><text x="954" y="241" font-size="18" font-weight="700" fill="#fff" text-anchor="middle">E</text><text x="988" y="232" font-size="14" font-weight="700" fill="#0f172a">energy-mcp</text>
+<text x="988" y="254" font-size="12" fill="#64748b">localhost:8080/mcp</text>
+<circle cx="1148" cy="252" r="11" fill="#2563eb"/><text x="1148" y="257" font-size="12" fill="#fff" text-anchor="middle">✓</text>
+<rect x="920" y="316" width="256" height="104" rx="12" fill="#fff" stroke="#e2e8f0"/>
+<rect x="932" y="328" width="44" height="44" rx="14" fill="#7c3aed"/><text x="954" y="357" font-size="18" font-weight="700" fill="#fff" text-anchor="middle">W</text><text x="988" y="348" font-size="14" font-weight="700" fill="#0f172a">weather</text>
+<text x="988" y="370" font-size="12" fill="#64748b">api.weather.example</text>
+<text x="920" y="700" font-size="12" fill="#64748b">数据发送至</text>
+<text x="920" y="724" font-size="13" font-family="Consolas,monospace" fill="#0f172a">api.deepseek.com</text>
+
+</svg>

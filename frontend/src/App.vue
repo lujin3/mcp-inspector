@@ -1,7 +1,11 @@
 <template>
   <div class="app-layout">
-    <HeaderBar :context="view === 'home' ? 'home' : 'inspector'" :server-name="(view === 'connection' ? pendingConfig : activeConfig)?.name" />
-    <main class="main-content">
+    <ModuleNav :section="section" :desktop="runningInTauri" @select="navigate" /><div class="module-body">
+    <HeaderBar v-if="section==='inspector'" :context="view" :server-name="(view==='connection' ? pendingConfig : activeConfig)?.name"/>
+    <main v-if="agentOpened" v-show="section==='chat'" id="agent-pane" class="main-content"><AgentChat :counts="activeConfig && !listErrors.tools ? { [activeConfig.id]: tools.length } : {}" :configs="connectionConfigs" :revision="revision" @manage="navigate('models')"/></main>
+    <ModelProfiles v-if="section==='models'" @changed="revision++"/>
+    <AboutPage v-if="section==='about'"/>
+    <main v-show="section==='inspector'" class="main-content">
       <ServerHome
         v-if="view === 'home'"
         :configs="connectionConfigs"
@@ -80,6 +84,7 @@
       <OAuthProgress v-if="progressOpen && oauthOwner" :name="pendingConfig?.name || oauthOwner" :step="oauthStep" :failure="progressFailure" :url="progressUrl" :since="waitingSince"
         @background="progressOpen = false" @cancel="stopProgress" @retry="retryProgress(false)" @reauthorize="retryProgress(true)" @reopen="reopenPage" />
     </main>
+    </div>
   </div>
 </template>
 
@@ -88,6 +93,10 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import ConnectionErrorDialog from './components/ConnectionErrorDialog.vue';
 import { connectionIssue } from '@/utils/connectionIssue';
 import OAuthProgress from './components/OAuthProgress.vue';
+import ModuleNav from './components/ModuleNav.vue';
+import ModelProfiles from './components/ModelProfiles.vue';
+import AboutPage from './components/AboutPage.vue';
+import AgentChat from './components/AgentChat.vue';
 import HeaderBar from './components/HeaderBar.vue';
 import ServerHome from './components/ServerHome.vue';
 import ConnectionView from './components/ConnectionView.vue';
@@ -101,6 +110,8 @@ import type { ConnectionConfigSummary, ConnectionStatus, HeaderPair } from '@/ty
 interface HomeDraft { id?: string; name: string; url: string; headers: HeaderPair[] }
 
 const runningInTauri = isRunningInTauri();
+const section=ref('inspector'), agentOpened=ref(false),revision=ref(0);
+function navigate(id:string){section.value=id;if(id==='chat')agentOpened.value=true}
 const emptyListErrors = { tools: null, resources: null, prompts: null } as const;
 const view = ref<'home' | 'connection' | 'inspector'>('home');
 const pendingId = ref<string | null>(null);
@@ -496,7 +507,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.app-layout { min-height: 100vh; background: var(--bg-primary); display: flex; flex-direction: column; }
+.app-layout { min-height: 100vh; background: var(--bg-primary); display:grid;grid-template-columns:auto minmax(0,1fr); }
+.module-body{min-width:0}
 .main-content { flex: 1; width: 100%; }
 .connection-outcome { min-height:240px; display:grid; align-content:center; justify-items:center; gap:10px; text-align:center; }
 .connection-outcome p { color:var(--text-secondary); }

@@ -166,4 +166,7 @@ function displayContent(content: unknown): string {
 .prompt-message pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 10px; background: var(--input-bg); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 14px; }
 .prompt-desc, .argument-description { color: var(--text-muted); line-height: 1.5; }
 button:disabled { opacity: .48; cursor: not-allowed; }
+
+:where(section,article,li,.card,.panel){transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
+
 </style>

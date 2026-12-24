@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { createApp, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const agentInvoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ Channel: class {}, invoke: agentInvoke }));
+
 const connectMock = vi.fn();
 const disconnectMock = vi.fn();
 const listToolsMock = vi.fn();
@@ -53,6 +56,10 @@ const saved = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  agentInvoke.mockReset().mockImplementation(async cmd => {
+    if (cmd === 'list_model_profiles') return [];
+    throw new Error('Unexpected Agent IPC: ' + cmd);
+  });
   localStorage.clear();
   sessionStorage.clear();
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -122,6 +129,71 @@ describe('shared product header', () => {
     expect(root.textContent).not.toContain('by lujin');
     expect(root.textContent).not.toContain('v0.0.9');
   });
+});
+
+it('opens the desktop Agent conversation without opening or disconnecting a manual server', async () => {
+  await mountApp();
+  const entry = root.querySelector<HTMLButtonElement>('[data-testid="agent-navigation"]');
+  expect(entry).not.toBeNull();
+  entry!.click();
+  await nextTick();
+  expect(entry!.getAttribute('aria-current')).toBe('page');
+  expect(root.querySelector('#agent-pane')).not.toBeNull();
+  root.querySelector<HTMLButtonElement>('[data-module=inspector]')!.click();
+  await nextTick();
+  expect(entry!.hasAttribute('aria-current')).toBe(false);
+  expect(connectMock).not.toHaveBeenCalled();
+  expect(disconnectMock).not.toHaveBeenCalled();
+});
+
+it('keeps a pending Agent turn bound to Alpha while the manual workspace switches to Beta', async () => {
+  let finish!: () => void;
+  agentInvoke.mockImplementation(async (cmd, args) => {
+    if (cmd === 'list_model_profiles') return [{id:'p',name:'local fixture',model:'demo',provider:'open_ai',endpoint:'https://model.test'}];
+    if (cmd === 'probe_agent_mcp') return;
+    if (cmd === 'start_agent_chat') return {id:'chat-alpha', skipped:[]};
+    if (cmd === 'close_agent_chat') return;
+    if (cmd !== 'send_agent_chat') throw new Error('unexpected IPC');
+    return new Promise<string>(resolve => {
+      finish = () => {
+        args.onEvent.onmessage({generation:1,update:{type:'calls',value:[{
+          callId:'agent-only-call',binding:'alias',tool:'lookup',serverConfigId:'a',
+          sessionGeneration:1,arguments:{},status:'succeeded',result:'agent-only-result',
+        }]}});
+        resolve('agent-only-answer');
+      };
+    });
+  });
+  await mountApp(saved.map(c => ({...c,headerCount:0,headerNames:[]})));
+  await connectAlpha();
+  const toggle = root.querySelector<HTMLButtonElement>('[data-testid="agent-navigation"]')!;
+  toggle.click(); await nextTick();
+  const pane = root.querySelector<HTMLElement>('#agent-pane')!;
+  await vi.waitFor(() => expect(pane.textContent).toContain('local fixture'));
+  pane.querySelector<HTMLElement>('.server-row')!.click();
+  await setInput('#agent-pane textarea', 'agent-only-question');
+  pane.querySelector('textarea')!.form!.dispatchEvent(new Event('submit',{cancelable:true}));
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(agentInvoke).toHaveBeenCalledWith('start_agent_chat', {profileId:'p',servers:[
+    {configId:'a',url:saved[0].url,headers:[],oauth:false}
+  ]});
+  root.querySelector<HTMLButtonElement>('[data-module=inspector]')!.click(); await nextTick();
+  button('← 返回服务器')!.click(); await nextTick();
+  clickCard('Beta');
+  await vi.waitFor(() => expect(workspaceVisible('Beta')).toBe(true));
+  finish();
+  await vi.waitFor(() => expect(pane.textContent).toContain('agent-only-answer'));
+  expect(pane.style.display).toBe('none');
+  expect(workspace()!.textContent).not.toMatch(/agent-only/);
+  expect(pane.querySelector('article .call .call-server')!.textContent).toBe('Alpha');
+  expect(pane.querySelector('article .call summary code')!.textContent).toBe('lookup');
+  expect(pane.querySelector('article')!.textContent).toContain('agent-only-result');
+  expect(pane.querySelector('article')!.textContent).not.toContain('echo-beta');
+  toggle.click(); await nextTick();
+  expect(pane.style.display).not.toBe('none');
+  expect(connectMock.mock.calls.map(([url]) => url)).toEqual(saved.map(s => s.url));
+  expect(agentInvoke.mock.calls.filter(([cmd]) => cmd === 'start_agent_chat')).toHaveLength(1);
+  expect(agentInvoke).not.toHaveBeenCalledWith('close_agent_chat', expect.anything());
 });
 
 describe('card homepage connection flow', () => {

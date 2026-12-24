@@ -567,7 +567,19 @@ impl std::io::Write for DailyLogFile<'_> {
     }
 }
 
+mod agent_connections;
+use agent_connections::{AgentConnections,connect_agent_mcp,disconnect_agent_mcp};
+
+mod model_profiles;
+mod shutdown;
+#[cfg(desktop)]
+mod residency;
 pub struct AppState {
+    model_profiles: Arc<std::sync::Mutex<model_profiles::Store>>,
+    lifecycle: shutdown::Lifecycle,
+    // The loopback port and callback transaction are shared by both workspaces.
+    oauth_lane: Arc<Mutex<()>>,
+    agent_connections: AgentConnections,
     session: Mutex<Option<Arc<McpSession>>>,
     active_session_id: Mutex<Option<String>>,
     active_session_config_id: Mutex<Option<String>>,
@@ -597,6 +609,10 @@ impl AppState {
     pub fn new(data_dir: PathBuf) -> Self {
         let credential_root = data_dir.join("credentials");
         Self {
+            model_profiles: Arc::new(std::sync::Mutex::new(model_profiles::Store::desktop(&data_dir))),
+            oauth_lane: Default::default(),
+            lifecycle: Default::default(),
+            agent_connections: AgentConnections::default(),
             session: Mutex::new(None),
             active_session_id: Mutex::new(None),
             active_session_config_id: Mutex::new(None),
@@ -891,10 +907,29 @@ pub fn run() {
                 // Logging is best-effort; never block app startup on it.
                 eprintln!("[mcp-inspector] logging init failed: {error}");
             }
+            #[cfg(desktop)]
+            residency::install_optional(|| residency::install(app.handle()));
             Ok(())
         })
+        .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if residency::hide_on_close(window.label(), window.app_handle().tray_by_id(residency::ID).is_some(), || window.hide().is_ok()) {
+                    api.prevent_close();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            model_profiles::list_model_profiles,model_profiles::save_model_profile,model_profiles::delete_model_profile,
+            model_profiles::discover_profile_models,model_profiles::test_profile_model,
             connect_mcp,
+            connect_agent_mcp,
+            disconnect_agent_mcp,
+            agent_connections::probe_agent_mcp,
+            agent_connections::start_agent_chat,
+            agent_connections::send_agent_chat,
+            agent_connections::stop_agent_chat,
+            agent_connections::close_agent_chat,
             authorize_mcp,
             clear_authorization,
             store_credential,
@@ -927,21 +962,8 @@ pub fn run() {
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(state) = app_handle.try_state::<AppState>() {
-                    let state = state.inner();
-                    let mut guard = tauri::async_runtime::block_on(state.session.lock());
-                    tauri::async_runtime::block_on(async {
-                        *state.active_session_id.lock().await = None;
-                        *state.active_session_config_id.lock().await = None;
-                    });
-                    if let Some(session) = guard.take() {
-                        tauri::async_runtime::block_on(session.close()).ok();
-                    }
-                    let mut transactions =
-                        tauri::async_runtime::block_on(state.oauth_transactions.lock());
-                    for (_, mut transaction) in transactions.drain() {
-                        if let Some(task) = transaction.task.take() {
-                            task.abort();
-                        }
+                    if tauri::async_runtime::block_on(state.inner().shutdown()).is_err(){
+                        tracing::warn!("One or more MCP sessions failed to close on exit");
                     }
                 }
             }
@@ -972,123 +994,131 @@ async fn authorize_mcp(
     state: State<'_, AppState>,
     payload: OAuthStartPayload,
 ) -> Result<OAuthStartResult, String> {
-
-    let resource = normalize_resource(&payload.resource)?;
-    if payload.config_id.trim().is_empty() {
-        return Err("OAuth requires a connection configuration".to_string());
-    }
-    let key = payload.config_id.clone();
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    state.oauth_preparations.lock().await.insert(key.clone(), stop);
-    let prepared = tokio::select! {
-        biased;
-        _ = stopped => Err("OAuth preparation cancelled".to_string()),
-        result = async {
-    let client_secret = resolve_oauth_credential(
-        &state,
-        &payload.config_id,
-        payload.client_secret_ref.as_deref(),
-    )
-    .await?;
-    let callback = LoopbackCallback::bind(OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH)
-        .await
-        .map_err(map_loopback_error)?;
-    let redirect_uri = callback.redirect_uri();
-    let input = OAuthRegistrationInput {
-        redirect_uri: redirect_uri.clone(),
-        client_name: payload
-            .client_name
-            .unwrap_or_else(|| "MCP Inspector".into()),
-        preregistered_client_id: payload.preregistered_client_id,
-        client_secret,
-        cimd_metadata_url: payload.cimd_metadata_url,
-        scopes: payload.scopes.unwrap_or_default(),
-    };
-    let auth_session = begin_persistent_authorization(
-        &resource,
-        &input,
-        &payload.config_id,
-        state.oauth_persistence.clone(),
-    )
-    .await
-
-        .map_err(|_| "OAuth authorization configuration failed".to_string())?;
-            Ok::<_, String>((callback, redirect_uri, auth_session))
-        } => result,
-    };
-    state.oauth_preparations.lock().await.remove(&key);
-    let (callback, redirect_uri, auth_session) = prepared?;
-    let auth_url = auth_session.authorization_url().to_string();
-    validate_authorization_url(&auth_url)?;
-
-    let exchanging = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let transaction_id = new_transaction_id();
-    let binding = OAuthTransactionBinding::new(
-        payload.config_id,
-        resource,
-        None,
-        redirect_uri.clone(),
-        OAUTH_TRANSACTION_TTL,
-    );
-    {
-        let mut transactions = state.oauth_transactions.lock().await;
-        transactions.insert(
-            transaction_id.clone(),
-            OAuthTransactionState {
-                exchanging: exchanging.clone(),
-                launch_url: Some(auth_url.clone()),
-                binding: binding.clone(),
-                task: None,
-                status: "waiting-for-callback".to_string(),
-                error: None,
-            },
-        );
-    }
-    if open_system_browser(&auth_url).is_err() {
-        state
-            .oauth_transactions
-            .lock()
+    state
+        .lifecycle
+        .admit(async {
+            let resource = normalize_resource(&payload.resource)?;
+            if payload.config_id.trim().is_empty() {
+                return Err("OAuth requires a connection configuration".to_string());
+            }
+            let key = payload.config_id.clone();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            {
+                let mut preparations = state.oauth_preparations.lock().await;
+                if preparations.contains_key(&key) {
+                    return Err("OAuth preparation already pending".into());
+                }
+                preparations.insert(key.clone(), stop);
+            }
+            let prepared = tokio::select! {
+                biased;
+                _ = stopped => Err("OAuth preparation cancelled".to_string()),
+                result = async {
+            let lease=state.oauth_lane.clone().lock_owned().await;
+            let client_secret = resolve_oauth_credential(
+                &state,
+                &payload.config_id,
+                payload.client_secret_ref.as_deref(),
+            )
+            .await?;
+            let callback = LoopbackCallback::bind(OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH)
+                .await
+                .map_err(map_loopback_error)?;
+            let redirect_uri = callback.redirect_uri();
+            let input = OAuthRegistrationInput {
+                redirect_uri: redirect_uri.clone(),
+                client_name: payload
+                    .client_name
+                    .unwrap_or_else(|| "MCP Inspector".into()),
+                preregistered_client_id: payload.preregistered_client_id,
+                client_secret,
+                cimd_metadata_url: payload.cimd_metadata_url,
+                scopes: payload.scopes.unwrap_or_default(),
+            };
+            let auth_session = begin_persistent_authorization(
+                &resource,
+                &input,
+                &payload.config_id,
+                state.oauth_persistence.clone(),
+            )
             .await
-            .remove(&transaction_id);
-        return Err("Could not open the system browser".to_string());
-    }
 
-    let id = transaction_id.clone();
-    let config_id = binding.config_id.clone();
-    let resource = binding.resource.clone();
-    let callback_transaction_id = transaction_id.clone();
-    let authorized_sessions = state.authorized_sessions.clone();
-    let task = tokio::spawn(async move {
-        let event_id = callback_transaction_id.clone();
-        let result = complete_desktop_oauth(
-            callback,
-            auth_session,
-            binding,
-            callback_transaction_id,
-            config_id,
-            resource,
-            authorized_sessions,
-            exchanging,
-            &app,
-        )
-        .await;
-        let _ = app.emit("oauth-progress", (&event_id, "finished"));
-        result
-    });
-    if let Some(transaction) = state
-        .oauth_transactions
-        .lock()
+                .map_err(|_| "OAuth authorization configuration failed".to_string())?;
+                    Ok::<_, String>((callback, redirect_uri, auth_session,lease))
+                } => result,
+            };
+            state.oauth_preparations.lock().await.remove(&key);
+            let (callback, redirect_uri, auth_session, lease) = prepared?;
+            let auth_url = auth_session.authorization_url().to_string();
+            validate_authorization_url(&auth_url)?;
+
+            let exchanging = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let transaction_id = new_transaction_id();
+            let binding = OAuthTransactionBinding::new(
+                payload.config_id,
+                resource,
+                None,
+                redirect_uri.clone(),
+                OAUTH_TRANSACTION_TTL,
+            );
+            {
+                let mut transactions = state.oauth_transactions.lock().await;
+                transactions.insert(
+                    transaction_id.clone(),
+                    OAuthTransactionState {
+                        exchanging: exchanging.clone(),
+                        launch_url: Some(auth_url.clone()),
+                        binding: binding.clone(),
+                        task: None,
+                        status: "waiting-for-callback".to_string(),
+                        error: None,
+                    },
+                );
+            }
+            if open_system_browser(&auth_url).is_err() {
+                state
+                    .oauth_transactions
+                    .lock()
+                    .await
+                    .remove(&transaction_id);
+                return Err("Could not open the system browser".to_string());
+            }
+
+            let id = transaction_id.clone();
+            let config_id = binding.config_id.clone();
+            let resource = binding.resource.clone();
+            let callback_transaction_id = transaction_id.clone();
+            let authorized_sessions = state.authorized_sessions.clone();
+            let mut txs = state.oauth_transactions.lock().await;
+            let transaction = txs
+                .get_mut(&transaction_id)
+                .ok_or("OAuth transaction cancelled")?;
+            transaction.task = Some(tokio::spawn(async move {
+                let _lease = lease;
+                let event_id = callback_transaction_id.clone();
+                let result = complete_desktop_oauth(
+                    callback,
+                    auth_session,
+                    binding,
+                    callback_transaction_id,
+                    config_id,
+                    resource,
+                    authorized_sessions,
+                    exchanging,
+                    &app,
+                )
+                .await;
+                let _ = app.emit("oauth-progress", (&event_id, "finished"));
+                result
+            }));
+            Ok(OAuthStartResult {
+                transaction_id: id,
+                redirect_uri,
+                authorization_started: true,
+                authorization_url: auth_url,
+            })
+        })
         .await
-        .get_mut(&transaction_id)
-    {
-        transaction.task = Some(task);
-    }
-    Ok(OAuthStartResult {
-        transaction_id: id,
-        redirect_uri,
-        authorization_started: true,
-        authorization_url: auth_url,
-    })
 }
 
 #[command]
@@ -1096,81 +1126,84 @@ async fn begin_oauth_scope_upgrade(
     state: State<'_, AppState>,
     payload: OAuthScopeUpgradePayload,
 ) -> Result<OAuthScopeUpgradeResult, String> {
-    let resource = normalize_resource(&payload.resource)?;
-    let session = {
-        let sessions = state.authorized_sessions.lock().await;
-        let authorized = sessions
-            .get(&payload.config_id)
-            .ok_or_else(|| "OAuth authorization is required for this configuration".to_string())?;
-        if authorized.resource != resource {
-            return Err("OAuth authorization belongs to a different resource".to_string());
-        }
-        authorized.session.clone()
-    };
-    let callback = LoopbackCallback::bind(OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH)
+    state
+        .lifecycle
+        .admit(async {
+            let resource = normalize_resource(&payload.resource)?;
+            let lease = state.oauth_lane.clone().lock_owned().await;
+            let session = {
+                let sessions = state.authorized_sessions.lock().await;
+                let authorized = sessions.get(&payload.config_id).ok_or_else(|| {
+                    "OAuth authorization is required for this configuration".to_string()
+                })?;
+                if authorized.resource != resource {
+                    return Err("OAuth authorization belongs to a different resource".to_string());
+                }
+                authorized.session.clone()
+            };
+            let callback = LoopbackCallback::bind(OAUTH_CALLBACK_PORT, OAUTH_CALLBACK_PATH)
+                .await
+                .map_err(map_loopback_error)?;
+            let redirect_uri = callback.redirect_uri();
+            let authorization_url = session
+                .begin_scope_upgrade(&redirect_uri, &payload.required_scope)
+                .await
+                .map_err(|_| "OAuth scope upgrade could not be started".to_string())?;
+            validate_authorization_url(&authorization_url)?;
+            let transaction_id = new_transaction_id();
+            let binding = OAuthTransactionBinding::new(
+                payload.config_id.clone(),
+                resource.clone(),
+                None,
+                redirect_uri.clone(),
+                OAUTH_TRANSACTION_TTL,
+            );
+            state.oauth_transactions.lock().await.insert(
+                transaction_id.clone(),
+                OAuthTransactionState {
+                    exchanging: Default::default(),
+                    launch_url: None,
+                    binding: binding.clone(),
+                    task: None,
+                    status: "waiting-for-callback".to_string(),
+                    error: None,
+                },
+            );
+            if open_system_browser(&authorization_url).is_err() {
+                state
+                    .oauth_transactions
+                    .lock()
+                    .await
+                    .remove(&transaction_id);
+                return Err("Could not open the system browser".to_string());
+            }
+            let task_session = session.clone();
+            let mut txs = state.oauth_transactions.lock().await;
+            let transaction = txs
+                .get_mut(&transaction_id)
+                .ok_or("OAuth transaction cancelled")?;
+            transaction.task = Some(tokio::spawn(async move {
+                let _lease = lease;
+                let callback_url = callback
+                    .wait_for_redirect(OAUTH_TRANSACTION_TTL)
+                    .await
+                    .map_err(map_loopback_error)?;
+                if binding.is_expired_at(now_seconds()) {
+                    return Err("OAuth transaction expired".to_string());
+                }
+                task_session
+                    .complete_scope_upgrade(&callback_url, &binding.redirect_uri)
+                    .await
+                    .map_err(|_| "OAuth scope upgrade callback was rejected".to_string())
+            }));
+            Ok(OAuthScopeUpgradeResult {
+                transaction_id,
+                redirect_uri,
+                authorization_started: true,
+                authorization_url,
+            })
+        })
         .await
-        .map_err(map_loopback_error)?;
-    let redirect_uri = callback.redirect_uri();
-    let authorization_url = session
-        .begin_scope_upgrade(&redirect_uri, &payload.required_scope)
-        .await
-        .map_err(|_| "OAuth scope upgrade could not be started".to_string())?;
-    validate_authorization_url(&authorization_url)?;
-    let transaction_id = new_transaction_id();
-    let binding = OAuthTransactionBinding::new(
-        payload.config_id.clone(),
-        resource.clone(),
-        None,
-        redirect_uri.clone(),
-        OAUTH_TRANSACTION_TTL,
-    );
-    state.oauth_transactions.lock().await.insert(
-        transaction_id.clone(),
-        OAuthTransactionState {
-            exchanging: Default::default(),
-            launch_url: None,
-            binding: binding.clone(),
-            task: None,
-            status: "waiting-for-callback".to_string(),
-            error: None,
-        },
-    );
-    if open_system_browser(&authorization_url).is_err() {
-        state
-            .oauth_transactions
-            .lock()
-            .await
-            .remove(&transaction_id);
-        return Err("Could not open the system browser".to_string());
-    }
-    let task_session = session.clone();
-    let task = tokio::spawn(async move {
-        let callback_url = callback
-            .wait_for_redirect(OAUTH_TRANSACTION_TTL)
-            .await
-            .map_err(map_loopback_error)?;
-        if binding.is_expired_at(now_seconds()) {
-            return Err("OAuth transaction expired".to_string());
-        }
-        task_session
-            .complete_scope_upgrade(&callback_url, &binding.redirect_uri)
-            .await
-            .map_err(|_| "OAuth scope upgrade callback was rejected".to_string())
-    });
-    if let Some(transaction) = state
-        .oauth_transactions
-        .lock()
-        .await
-        .get_mut(&transaction_id)
-    {
-        transaction.task = Some(task);
-    }
-    Ok(OAuthScopeUpgradeResult {
-        transaction_id,
-        redirect_uri,
-        authorization_started: true,
-        authorization_url,
-    })
 }
 
 #[command]
@@ -1182,6 +1215,10 @@ async fn clear_authorization(
         return Err("Authorization configuration is invalid".to_string());
     }
 
+    if let Some(stop) = state.oauth_preparations.lock().await.remove(&config_id) {
+        let _ = stop.send(());
+    }
+    let agent_close = state.invalidate_agent_config(&config_id).await;
     {
         let mut transactions = state.oauth_transactions.lock().await;
         for transaction in transactions.values_mut() {
@@ -1195,6 +1232,7 @@ async fn clear_authorization(
         transactions.retain(|_, transaction| transaction.binding.config_id != config_id);
     }
 
+    let _lease = state.oauth_lane.lock().await;
     let oauth_session = state
         .authorized_sessions
         .lock()
@@ -1228,7 +1266,7 @@ async fn clear_authorization(
     let persistence_clear_failed = state.oauth_persistence.clear(&config_id).is_err();
     let cleanup = {
         let mut credentials = state.credentials.lock().await;
-        clear_credentials_after_close(&mut credentials, &config_id, close_result)
+        clear_credentials_after_close(&mut credentials, &config_id, close_result.and(agent_close))
     };
     let cleanup = match cleanup {
         Ok(cleanup) => cleanup,
@@ -1305,8 +1343,14 @@ async fn reopen_oauth_page(state: State<'_, AppState>, transaction_id: String) -
 
 #[command]
 async fn forget_oauth_cache(state: State<'_, AppState>, config_id: String) -> Result<(), String> {
-    state.authorized_sessions.lock().await.remove(&config_id);
-    state.oauth_persistence.clear(&config_id).map_err(|_| "Could not clear local authorization cache".to_string())
+    let _lease = state.oauth_lane.lock().await;
+    if let Some(previous) = state.authorized_sessions.lock().await.remove(&config_id) {
+        previous.session.invalidate_agent_grant();
+    }
+    state
+        .oauth_persistence
+        .clear(&config_id)
+        .map_err(|_| "Could not clear local authorization cache".to_string())
 }
 
 #[command]
@@ -1329,7 +1373,9 @@ async fn cancel_oauth_mcp(
             .get(&transaction.binding.config_id)
             .is_some_and(|authorized| authorized.transaction_id == transaction_id)
         {
-            sessions.remove(&transaction.binding.config_id);
+            if let Some(previous) = sessions.remove(&transaction.binding.config_id) {
+                previous.session.invalidate_agent_grant();
+            }
         }
     }
     Ok(())
@@ -1373,14 +1419,16 @@ async fn complete_desktop_oauth(
         .complete_callback(&callback_url)
         .await
         .map_err(|_| "OAuth authorization failed".to_string())?;
-    authorized_sessions.lock().await.insert(
+    if let Some(previous) = authorized_sessions.lock().await.insert(
         config_id,
         AuthorizedOAuthSession {
             transaction_id,
             resource,
             session: Arc::new(auth_session),
         },
-    );
+    ) {
+        previous.session.invalidate_agent_grant();
+    }
     Ok(())
 }
 
@@ -1478,41 +1526,12 @@ fn open_system_browser(url: &str) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
-#[command]
-async fn connect_mcp(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    payload: Option<ConnectPayload>,
-) -> Result<ConnectResult, String> {
-    tracing::info!("connect_mcp received");
-    let payload = payload.unwrap_or_default();
-
-    let url = match payload.url {
-        Some(ref u) if !u.trim().is_empty() => u.trim().to_string(),
-        _ => {
-            tracing::info!("no URL provided; using the default endpoint");
-            DEFAULT_URL.to_string()
-        }
-    };
-    let headers = payload
-        .headers
-        .unwrap_or_default()
-        .into_iter()
-        .map(|pair| HeaderPair {
-            name: pair.name.trim().to_string(),
-            value: pair.value.trim().to_string(),
-        })
-        .filter(|pair| !pair.name.is_empty() && !pair.value.is_empty())
-        .collect::<Vec<_>>();
-    let header_tuples = headers
-        .iter()
-        .map(|pair| (pair.name.clone(), pair.value.clone()))
-        .collect::<Vec<_>>();
-    tracing::info!("{}", connection_log_summary(&url, &headers));
-
-    validate_oauth_transport(&headers, payload.oauth_config_id.as_deref())?;
-    let normalized_url = normalize_resource(&url)?;
-    let authorized_session = if let Some(config_id) = payload.oauth_config_id.as_deref() {
+async fn resolve_grant(
+    state: &AppState,
+    normalized_url: &str,
+    oauth_config_id: Option<&str>,
+) -> Result<Option<Arc<OAuthSession>>, String> {
+    let authorized_session = if let Some(config_id) = oauth_config_id {
         let existing = {
             let sessions = state.authorized_sessions.lock().await;
             sessions
@@ -1526,12 +1545,14 @@ async fn connect_mcp(
             }
             None => {
                 let restored = restore_authorization(
-                    &normalized_url,
+                    normalized_url,
                     config_id,
                     state.oauth_persistence.clone(),
                 )
                 .await
-                .map_err(|_| "OAuth authorization is required for this configuration".to_string())?;
+                .map_err(|_| {
+                    "OAuth authorization is required for this configuration".to_string()
+                })?;
                 match restored {
                     Some(session) => {
                         let session = Arc::new(session);
@@ -1539,7 +1560,7 @@ async fn connect_mcp(
                             config_id.to_string(),
                             AuthorizedOAuthSession {
                                 transaction_id: format!("restored-{config_id}"),
-                                resource: normalized_url.clone(),
+                                resource: normalized_url.to_owned(),
                                 session: session.clone(),
                             },
                         );
@@ -1556,26 +1577,30 @@ async fn connect_mcp(
     } else {
         None
     };
-    let active_config_id = payload.oauth_config_id.clone();
-    {
-        let mut guard = state.session.lock().await;
-        let previous = guard.take();
-        {
-            let mut active_session_id = state.active_session_id.lock().await;
-            let mut active_session_config_id = state.active_session_config_id.lock().await;
-            clear_active_session_metadata(&mut active_session_id, &mut active_session_config_id);
-        }
-        if let Some(previous) = previous {
-            previous.close().await?;
-        }
-    }
+    Ok(authorized_session)
+}
 
+async fn open_session(
+    state: &AppState,
+    role: mcp_core::SessionRole,
+    url: String,
+    header_tuples: Vec<(String, String)>,
+    authorized_session: Option<Arc<OAuthSession>>,
+    oauth_config_id: Option<&str>,
+) -> Result<McpSession, String> {
     let session = match authorized_session {
-        Some(auth_session) => match auth_session.connect_mcp(url.clone()).await {
+        Some(auth_session) => match auth_session.connect_mcp_for_role(url.clone(), role).await {
             Ok(session) => session,
             Err(OAuthConnectionError::NotAuthorized) => {
-                if let Some(config_id) = payload.oauth_config_id.as_deref() {
-                    state.authorized_sessions.lock().await.remove(config_id);
+                if let Some(config_id) = oauth_config_id {
+                    let mut cache = state.authorized_sessions.lock().await;
+                    if cache
+                        .get(config_id)
+                        .is_some_and(|entry| Arc::ptr_eq(&entry.session, &auth_session))
+                    {
+                        auth_session.invalidate_agent_grant();
+                        cache.remove(config_id);
+                    }
                 }
                 return Err(OAuthConnectionError::NotAuthorized.to_string());
             }
@@ -1587,51 +1612,149 @@ async fn connect_mcp(
                 return Err(error.to_string());
             }
         },
-        None => McpSession::connect(url.clone(), header_tuples).await.map_err(|err| {
-            let mapped = connection_error_for_frontend(&err);
-            tracing::warn!("connect failed: {err}");
-            mapped
-        })?,
+        None => McpSession::connect_for_role(url.clone(), header_tuples, role)
+            .await
+            .map_err(|err| {
+                let mapped = connection_error_for_frontend(&err);
+                tracing::warn!("connect failed: {err}");
+                mapped
+            })?,
     };
-    let reported_url = url.clone();
-    let negotiated = session.negotiated();
-    let protocol_version = negotiated.protocol_version.to_string();
-    let capabilities = serde_json::to_value(&negotiated.capabilities)
-        .map_err(|_| error_summary("connection", "invalid negotiated capabilities"))?;
-    let server_info = negotiated
-        .server_info
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(|_| error_summary("connection", "invalid server information"))?;
-    let client_info = serde_json::to_value(&negotiated.client_info)
-        .map_err(|_| error_summary("connection", "invalid client information"))?;
-    let mut guard = state.session.lock().await;
-    let session = Arc::new(session);
-    let session_id = new_transaction_id();
-    forward_resource_events(app.clone(), session_id.clone(), &session);
-    forward_server_request_events(app, session_id.clone(), &session);
-    *guard = Some(session.clone());
-    *state.active_session_id.lock().await = Some(session_id.clone());
-    *state.active_session_config_id.lock().await = active_config_id;
-    tokio::spawn(async move { session.watch_resource_list().await });
-    Ok(ConnectResult {
-        session_id,
-        connected: true,
-        url: reported_url,
-        headers: headers
-            .into_iter()
-            .map(|header| HeaderPair {
-                name: header.name,
-                value: "<redacted>".to_string(),
+    Ok(session)
+}
+
+impl AppState {
+    async fn clear_manual_for_switch(&self) -> Result<(), String> {
+        {
+            let mut guard = self.session.lock().await;
+            let previous = guard.take();
+            {
+                let mut active_session_id = self.active_session_id.lock().await;
+                let mut active_session_config_id = self.active_session_config_id.lock().await;
+                clear_active_session_metadata(
+                    &mut active_session_id,
+                    &mut active_session_config_id,
+                );
+            }
+            if let Some(previous) = previous {
+                previous.close().await?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[command]
+async fn connect_mcp(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    payload: Option<ConnectPayload>,
+) -> Result<ConnectResult, String> {
+    state
+        .lifecycle
+        .admit(async {
+            tracing::info!("connect_mcp received");
+            let payload = payload.unwrap_or_default();
+
+            let url = match payload.url {
+                Some(ref u) if !u.trim().is_empty() => u.trim().to_string(),
+                _ => {
+                    tracing::info!("no URL provided; using the default endpoint");
+                    DEFAULT_URL.to_string()
+                }
+            };
+            let headers = payload
+                .headers
+                .unwrap_or_default()
+                .into_iter()
+                .map(|pair| HeaderPair {
+                    name: pair.name.trim().to_string(),
+                    value: pair.value.trim().to_string(),
+                })
+                .filter(|pair| !pair.name.is_empty() && !pair.value.is_empty())
+                .collect::<Vec<_>>();
+            let header_tuples = headers
+                .iter()
+                .map(|pair| (pair.name.clone(), pair.value.clone()))
+                .collect::<Vec<_>>();
+            tracing::info!("{}", connection_log_summary(&url, &headers));
+
+            validate_oauth_transport(&headers, payload.oauth_config_id.as_deref())?;
+            let normalized_url = normalize_resource(&url)?;
+            // Resolve/restore in the same lane as grant changes (including Agent connections).
+            let _lease = if payload.oauth_config_id.is_some() {
+                Some(state.oauth_lane.lock().await)
+            } else {
+                None
+            };
+            let authorized_session =
+                resolve_grant(&state, &normalized_url, payload.oauth_config_id.as_deref()).await?;
+            let active_config_id = payload.oauth_config_id.clone();
+            state.clear_manual_for_switch().await?;
+            let session = open_session(
+                &state,
+                mcp_core::SessionRole::Manual,
+                url.clone(),
+                header_tuples,
+                authorized_session,
+                active_config_id.as_deref(),
+            )
+            .await?;
+            let reported_url = url.clone();
+            let negotiated = session.negotiated();
+            let protocol_version = negotiated.protocol_version.to_string();
+            let capabilities = serde_json::to_value(&negotiated.capabilities)
+                .map_err(|_| error_summary("connection", "invalid negotiated capabilities"))?;
+            let server_info = negotiated
+                .server_info
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|_| error_summary("connection", "invalid server information"))?;
+            let client_info = serde_json::to_value(&negotiated.client_info)
+                .map_err(|_| error_summary("connection", "invalid client information"))?;
+            let mut guard = state.session.lock().await;
+            let session = Arc::new(session);
+            let session_id = new_transaction_id();
+            forward_resource_events(
+                &state.lifecycle.workers,
+                app.clone(),
+                session_id.clone(),
+                &session,
+            );
+            forward_server_request_events(
+                &state.lifecycle.workers,
+                app,
+                session_id.clone(),
+                &session,
+            );
+            *guard = Some(session.clone());
+            *state.active_session_id.lock().await = Some(session_id.clone());
+            *state.active_session_config_id.lock().await = active_config_id;
+            state
+                .lifecycle
+                .workers
+                .spawn(async move { session.watch_resource_list().await });
+            Ok(ConnectResult {
+                session_id,
+                connected: true,
+                url: reported_url,
+                headers: headers
+                    .into_iter()
+                    .map(|header| HeaderPair {
+                        name: header.name,
+                        value: "<redacted>".to_string(),
+                    })
+                    .collect(),
+                protocol_version,
+                capabilities,
+                server_info,
+                client_info,
+                transport: "streamable-http".to_string(),
             })
-            .collect(),
-        protocol_version,
-        capabilities,
-        server_info,
-        client_info,
-        transport: "streamable-http".to_string(),
-    })
+        })
+        .await
 }
 
 #[command]
@@ -1711,11 +1834,16 @@ struct ServerRequestCancelledEnvelope {
     request_id: String,
 }
 
-fn forward_server_request_events(app: tauri::AppHandle, session_id: String, session: &McpSession) {
+fn forward_server_request_events(
+    workers: &tokio_util::task::TaskTracker,
+    app: tauri::AppHandle,
+    session_id: String,
+    session: &McpSession,
+) {
     let mut events = session.server_request_events();
     let mut cancellations = session.server_request_cancellation_events();
     let closing = session.closing();
-    tokio::spawn(async move {
+    workers.spawn(async move {
         loop {
             tokio::select! {
                 biased;
@@ -1743,10 +1871,15 @@ fn forward_server_request_events(app: tauri::AppHandle, session_id: String, sess
     });
 }
 
-fn forward_resource_events(app: tauri::AppHandle, session_id: String, session: &McpSession) {
+fn forward_resource_events(
+    workers: &tokio_util::task::TaskTracker,
+    app: tauri::AppHandle,
+    session_id: String,
+    session: &McpSession,
+) {
     let mut events = session.resource_events();
     let closing = session.closing();
-    tokio::spawn(async move {
+    workers.spawn(async move {
         loop {
             tokio::select! {
                 biased;
@@ -2646,3 +2779,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod agent_connections_tests;

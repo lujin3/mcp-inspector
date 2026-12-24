@@ -196,4 +196,7 @@ button:hover:not(:disabled) { border-color: var(--border-light); background: var
 .log-trigger:not([aria-expanded=true]):hover:not(:disabled) { background:var(--workspace-chip); border-color:transparent; }
 .log-trigger[aria-expanded=true] { background:var(--primary-soft); color:var(--primary-color); }
 .action-divider { align-self:center; height:20px; width:1px; background:var(--border-subtle); }
+
+:where(section,article,li,.card,.panel){transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
+
 </style>
