@@ -83,4 +83,15 @@ const modules = [
 .module-nav .nav-toggle{min-width:36px;min-height:36px;border-radius:10px}
 .module-nav .nav-toggle svg{width:24px;height:24px;padding:0;border-radius:0;background:transparent;color:var(--text-secondary)}
 .module-nav .nav-toggle:hover svg{color:var(--primary-color)}
+
+/* 左侧菜单统一尺寸：品牌/菜单行高与图标对齐 */
+.module-nav{width:11.5rem;padding-inline:.75rem;gap:.375rem}
+.nav-brand{min-height:56px;margin-bottom:.9rem;padding:0 .375rem;gap:.625rem}
+.nav-brand img{width:32px;height:32px;border-radius:10px}
+.module-nav>button{min-height:46px;padding:.5rem .625rem;gap:.75rem;font-size:.9375rem;border-radius:12px}
+.module-nav>button svg{width:30px;height:30px;padding:6px;border-radius:10px;box-sizing:border-box}
+.module-nav .nav-toggle{min-width:36px;min-height:36px}
+.module-nav .nav-toggle svg{width:24px;height:24px;padding:0}
+.module-nav.collapsed{width:4.25rem;padding-inline:.625rem}
+.module-nav.collapsed>button{justify-content:center;padding-inline:0}
 </style>
