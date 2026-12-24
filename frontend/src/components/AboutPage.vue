@@ -23,11 +23,6 @@
       <p class="about-note">协议协商支持 MCP 2026-07-28 / 2025-11-25，可回退旧版本服务器；传输为 Streamable HTTP。</p>
     </section>
 
-    <section class="about-card">
-      <h2>致谢</h2>
-      <p>感谢 MCP 官方 Inspector 为本项目的工具、资源与提示词调试流程提供参考。感谢 MCP Rust SDK（rmcp）、Tauri 和 Vue 的维护者：本项目分别使用这些项目连接 MCP 服务器、构建桌面应用和实现调试界面。</p>
-      <p>感谢 <a href="https://linux.do" target="_blank" rel="noopener noreferrer">LINUX DO</a> 社区。</p>
-    </section>
 
     <footer class="about-footer">MIT License · Copyright © 2026 lujin</footer>
   </main>
