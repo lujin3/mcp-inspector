@@ -1,13 +1,7 @@
 <template>
   <header class="header" :class="{ 'workspace-topbar': props.context === 'inspector' }">
     <div class="header-inner">
-      <div class="brand">
-        <img class="logo" src="/mcp-inspector-icon.png" alt="" />
-        <div class="brand-text">
-          <h1>MCP Inspector</h1>
-        </div>
-      </div>
-      <div class="header-actions"><p class="page-context">{{ context }}</p><slot /></div>
+      <p class="page-context">{{ context }}</p><div class="header-actions"><slot /></div>
     </div>
   </header>
 </template>
@@ -43,7 +37,7 @@ const context = computed(() => {
 .header-inner {
 
   margin: 0 auto;
-  min-height: 60px;
+  min-height: 52px;
   padding: 0 32px;
   display: flex;
   justify-content: space-between;
@@ -77,8 +71,9 @@ const context = computed(() => {
 .header-actions { display: flex; gap: 16px; align-items: center; }
 .page-context {
   margin: 0;
-  color: var(--text-muted);
-  font-size: 13px;
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
   font-family: var(--font-sans);
   overflow: hidden;
   text-overflow: ellipsis;
