@@ -265,4 +265,6 @@ pre,.markdown :deep(code) { font-family:var(--font-mono); }
 .agent.collapsed .settings header{justify-content:center;padding:8px 4px}
 .agent.collapsed .collapse-btn{margin:0;transform:rotate(180deg)}
 @media(max-width:1200px){.agent.collapsed{grid-template-columns:minmax(0,1fr)}.collapse-btn{display:none}}
+
+.badge.ok::before,.badge.bad::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:5px;vertical-align:1px;background:currentColor;box-shadow:0 0 0 2.5px color-mix(in srgb,currentColor 20%,transparent)}
 </style>

@@ -62,9 +62,9 @@ summary code { font:600 13px/1.4 var(--font-mono); }
 summary:focus-visible { outline:2px solid var(--border-focus); }
 .arrow { font-size:16px; }
 [open] .arrow { transform:rotate(90deg); }
-.dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--text-muted); }
-.succeeded { background:var(--success); }
-.failed { background:var(--error); }
+.dot { width:8px; height:8px; flex:none; border-radius:50%; background:var(--text-muted); color:var(--text-muted); box-shadow:0 0 0 3px color-mix(in srgb,currentColor 18%,transparent); }
+.succeeded { background:var(--success); color:var(--success); }
+.failed { background:var(--error); color:var(--error); }
 .failure { color:var(--error); font-size:12px; flex:none; }
 .dispatched { background:transparent; border:2px solid var(--primary-color); border-right-color:transparent; }
 @media(prefers-reduced-motion:no-preference) { .dispatched { animation:spin .8s linear infinite; } }
